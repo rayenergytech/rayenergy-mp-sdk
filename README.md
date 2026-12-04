@@ -9,4 +9,4 @@ Use the exact version URLs in [sdk-release.json](sdk-release.json) for reproduci
 - Flutter: add a Git dependency to this repository with path `flutter/mp_tracker` and ref `v2.1.0`.
 
 
-Web SDK 2.1.1 can be installed with `npm install --save-exact https://raw.githubusercontent.com/rayenergytech/rayenergy-mp-sdk/web-v2.1.1/npm/rayenergytech-mp-web-sdk-2.1.1.tgz`. Android, iOS and Flutter public dependency tags are unchanged.
+Web SDK 2.1.2 can be installed with `npm install --save-exact https://raw.githubusercontent.com/rayenergytech/rayenergy-mp-sdk/web-v2.1.2/npm/rayenergytech-mp-web-sdk-2.1.2.tgz`. Android, iOS and Flutter public dependency tags are unchanged.
