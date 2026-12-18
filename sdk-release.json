@@ -2,9 +2,9 @@
   "version": "2.1.0",
   "tag": "v2.1.0",
   "web": {
-    "version": "2.1.5",
-    "url": "https://raw.githubusercontent.com/rayenergytech/rayenergy-mp-sdk/web-v2.1.5/npm/rayenergytech-mp-web-sdk-2.1.5.tgz",
-    "sha256": "9455fcbc9f36246de4b2da25b102fb230bf03caf7c7256217de9bac7781ab935"
+    "version": "2.1.6",
+    "url": "https://raw.githubusercontent.com/rayenergytech/rayenergy-mp-sdk/web-v2.1.6/npm/rayenergytech-mp-web-sdk-2.1.6.tgz",
+    "sha256": "aa37cd7dca92ee97c0f21988934a9439d99212d2a6e21ab3f585264af492284d"
   },
   "android": {
     "repository": "https://raw.githubusercontent.com/rayenergytech/rayenergy-mp-sdk/v2.1.0/maven",
