@@ -1,5 +1,9 @@
 # SDK 更新记录
 
+## 2.1.8 (2026-12-22)
+
+Android、iOS 和 Flutter 原生端增加 bindAdjustAdid。取得授权后绑定 Adjust 读取方法，登录后异步同步并重试，支持延迟补齐订单。传 null 解除绑定。
+
 ## 2.1.7 (2026-12-22)
 
 - Android、iOS、Flutter 原生支持延迟承接、两秒启动等待和账号变更通知。需配套中台，Web 沿用 mp_handoff。

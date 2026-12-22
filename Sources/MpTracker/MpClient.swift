@@ -96,6 +96,7 @@ public final class MpClient {
     public func setSession(_ accessToken: String?) {
         precondition(Thread.isMainThread)
         epoch += 1; sequence += 1; token = accessToken.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        if adjustReader != nil { syncAdjust() }
         do { try sessionStore.write(token); sessionStorageError = nil }
         catch { sessionStorageError = "Token cache unavailable"; try? sessionStore.write(nil) }
         tracker.runtimeFields = ["user_id": "", "ab_snapshot": "{}", "config_version": ""]
@@ -106,6 +107,39 @@ public final class MpClient {
     private func validateGuestRestore(_ login: [String: Any]) throws {
         if let requested = guestRestoreMode, login["guestRestoreMode"] as? String != requested {
             throw failure("Server does not support requested guestRestoreMode")
+        }
+    }
+    public typealias AdjustReader = (@escaping (String?) -> Void) -> Void
+    private var adjustReader: AdjustReader?
+    private var adjustRun = 0
+    public func bindAdjustAdid(_ reader: AdjustReader?) {
+        precondition(Thread.isMainThread)
+        adjustReader = reader
+        syncAdjust()
+    }
+    private func syncAdjust() {
+        adjustRun += 1
+        guard let session = token else { return }
+        let run = adjustRun
+        let upload: (String?) -> Void = { [weak self] id in
+            guard let self = self, self.adjustRun == run, self.token == session else { return }
+            var body: [String: Any] = ["platform": 1, "consent": id != nil]
+            body["appCode"] = self.context["appCode"]
+            body["adjustAdid"] = id
+            self.post("/api/v1/client/commerce/monitoring/native", body: body, authenticated: true) { result in
+                if case .success(let data) = result, self.adjustRun == run,
+                   id == nil || (data["registered"] as? Bool) == true { self.adjustRun += 1 }
+            }
+        }
+        guard adjustReader != nil else { upload(nil); return }
+        for delay in [0,3,15,60,300] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay)) { [weak self] in
+                guard let self = self, self.adjustRun == run, self.token == session else { return }
+                self.adjustReader? { id in
+                    guard let id = id, id.range(of: "^[a-fA-F0-9]{32}$", options: .regularExpression) != nil else { return }
+                    DispatchQueue.main.async { upload(id) }
+                }
+            }
         }
     }
     private func post(_ path: String, body: [String: Any], authenticated: Bool, completion: @escaping (Result<[String: Any], Error>) -> Void) {
@@ -341,6 +375,7 @@ public final class MpClient {
                             p["newTokenHash"]=self.handoffHash(credential);p["newUserId"]=user;try self.saveHandoff(p)
                             // Persist before mutation; failure preserves the previous credentials.
                             try self.sessionStore.write(credential);self.token=credential;self.epoch += 1;self.sequence += 1;self.sessionStorageError=nil
+                            if self.adjustReader != nil { self.syncAdjust() }
                             self.tracker.runtimeFields=["user_id":"","ab_snapshot":"{}","config_version":""];self.onSessionChanged?()
                             self.getAccount {result in
                                 do {
@@ -444,6 +479,7 @@ public final class MpClient {
     public func refresh(completion: @escaping (Result<[String: Any], Error>) -> Void) {
         if autoGuestLogin && !hasSession && !autoStartupCancelled && (!guestLoginWaiters.isEmpty || autoGuestEligible){loginGuest(completion:completion);return}
         precondition(Thread.isMainThread); sequence += 1; let request = sequence
+        if adjustReader != nil { syncAdjust() }
         post("/api/v1/client/runtime/config", body: context, authenticated: true) { result in
             if case .failure(let error)=result,let recovery=error as? AccountDeletedRecovery {completion(.success(recovery.configuration));return}
             guard request == self.sequence else { completion(.failure(self.failure("Superseded response"))); return }

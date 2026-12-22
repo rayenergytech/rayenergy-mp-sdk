@@ -134,6 +134,7 @@ class MpClient {
   Future<void> setSession(String? token) {
     if(_closed)throw StateError('Client closed');
     _epoch++;_sequence++;_token=token==null||token.trim().isEmpty?null:token;
+    if (_adjustReader != null) _syncAdjust();
     try { onSessionChanged?.call(); } catch (_) {}
     final value=_token;
     tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});
@@ -371,6 +372,7 @@ class MpClient {
     await persist;
     if(generation!=_epoch)throw StateError('Session changed during persistence');
     _token=credential;_epoch++;_sequence++;sessionStorageError=null;
+    if (_adjustReader != null) _syncAdjust();
     tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});try{onSessionChanged?.call();}catch(_){}
     final account=await getAccount();if(account['userId']!=login['userId'])throw StateError('Handoff account mismatch');
     _applyHandoff(account);
@@ -422,9 +424,38 @@ class MpClient {
     final generation=_epoch;final result=await _post('/api/v1/client/accounts/deletion',_accountBody(proof));if(generation!=_epoch)throw StateError('Session changed; discarded response');await clearLocalSession();return result;
   }
   Future<JsonMap> deletionStatus(JsonMap receipt)=>_post('/api/v1/client/accounts/deletion/status',receipt,authenticated:false);
+  Future<String?> Function()? _adjustReader;
+  int _adjustRun = 0;
+  void bindAdjustAdid(Future<String?> Function()? reader) {
+    _adjustReader = reader;
+    _syncAdjust();
+  }
+  Future<void> _syncAdjust() async {
+    final run = ++_adjustRun;
+    final reader = _adjustReader;
+    await _ready;
+    final session = _token;
+    if (session == null || tracker.clientPlatform == 3) return;
+    bool valid() => !_closed && run == _adjustRun && _token == session;
+    for (final delay in [0,3,12,45,240]) {
+      if (delay > 0) await Future<void>.delayed(Duration(seconds: delay));
+      if (!valid()) return;
+      try {
+        final id = reader == null ? null : await reader().timeout(const Duration(seconds: 5));
+        if (!valid()) return;
+        if (reader != null && (id == null || !RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(id))) continue;
+        final data = await _post('/api/v1/client/commerce/monitoring/native', {
+          'appCode': _baseContext['appCode'], 'platform': tracker.clientPlatform,
+          'consent': reader != null, if (id != null) 'adjustAdid': id,
+        });
+        if (reader == null || data['registered'] == true) return;
+      } catch (_) { /* Retry independently of checkout. */ }
+    }
+  }
   Future<JsonMap> getUserInfo() async {await _ready;if(autoGuestLogin&&!_autoStartupCancelled&&_token==null&&(_guestLogin!=null||_autoGuestEligible))return Map<String,Object?>.from((await loginGuest())['user'] as Map);try{return await _post('/api/v1/client/runtime/user',_context);}on MpAccountDeletedRecovery catch(e){if(_closed||e.epoch!=_epoch)rethrow;return Map<String,Object?>.from(e.configuration['user'] as Map);}}
   Future<JsonMap> refresh() async {
     await _ready;if(autoGuestLogin&&!_autoStartupCancelled&&_token==null&&(_guestLogin!=null||_autoGuestEligible))return loginGuest();
+    if (_adjustReader != null) _syncAdjust();
     final request=++_sequence;
     final JsonMap value;
     try{value=await _post('/api/v1/client/runtime/config',_context);}on MpAccountDeletedRecovery catch(e){if(_closed||e.epoch!=_epoch||e.sequence!=_sequence)rethrow;return e.configuration;}
