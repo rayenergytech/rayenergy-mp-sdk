@@ -33,6 +33,23 @@ final class MpClientGuestRestoreTests {
     private let mode = "same_user_restricted"
     private var client: MpClient!
     private var appCode: String!
+    func testLateHandoffUsesApprovedClaimAndPreservesAttribution() throws {
+        client=makeClient(optedIn:false)
+        client.setSession("temporary")
+        var changed=false
+        client.onUserChanged = { old,new in changed = old=="temp" && new=="web" }
+        ClientContractProtocol.handle = { request,body in
+            let path=request.url!.path
+            if path.hasSuffix("/claim") {return self.success(["delayedHandoff":true,"status":"approved","previousUserId":"temp"])}
+            if path.hasSuffix("/status") {return self.success(["status":"approved"])}
+            if path.hasSuffix("/redeem") {return self.success(["accessToken":"new","userId":"web"])}
+            if path.hasSuffix("/current") {return self.success(["userId":"web","acquisition":["channel":"facebook"]])}
+            if path.hasSuffix("/ack") {return self.success(["status":"acknowledged"])}
+            preconditionFailure("Unexpected endpoint")
+        }
+        _ = try awaitResult {client.restoreByHandoffCode(String(repeating:"a",count:43),completion:$0)}.get()
+        expectTrue(changed)
+    }
     func testHandoffRequiresConsentAndRestartsAfterLostAckResponse() throws {
         client=makeClient(optedIn:false);client.setSession("web-old-app-session")
         var phase="approved",redeems=0,loseAck=true

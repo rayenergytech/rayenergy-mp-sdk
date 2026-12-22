@@ -31,6 +31,7 @@ func expectThrows<T>(_ operation: @autoclosure () throws -> T, file: StaticStrin
             ("startup and explicit guest coalesce registration", tests.testExplicitInitializationAndGuestLoginShareRegistration),
             ("deleted session creates fresh guest without replay", tests.testDeletedSessionRecoversFreshGuestAndDoesNotReplayMutations),
             ("blocked and expired sessions never auto register", tests.testBlockedAndExpiredSessionsNeverAutoRegister),
+            ("late handoff updates the current guest", tests.testLateHandoffUsesApprovedClaimAndPreservesAttribution),
             ("handoff explicit consent and lost ACK restart", tests.testHandoffRequiresConsentAndRestartsAfterLostAckResponse),
             ("collection reads current session without persisting credential in events", tests.testCollectionCredentialReadsCurrentSessionAndNeverBecomesRuntimeData),
             ("default compatibility/proof override", tests.testDefaultOmitsCallerSuppliedModeAndRetainsOldResolutionRules),

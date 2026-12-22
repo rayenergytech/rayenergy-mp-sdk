@@ -220,6 +220,82 @@ public final class MpClient {
             } catch {completion(.failure(error))}
         }
     }
+    public var onUserChanged: ((String?, String) -> Void)?
+    private var startupHandoff: ((Result<[String:Any],Error>) -> Void)?
+    private var restoringCode: String?
+    private var restoreCallbacks: [(Result<[String:Any],Error>) -> Void] = []
+
+    public func initializeWithHandoff(completion: @escaping (Result<[String:Any],Error>) -> Void) {
+        precondition(Thread.isMainThread)
+        guard !autoGuestLogin, startupHandoff == nil, restoringCode == nil else {
+            completion(.failure(failure("Use autoGuestLogin:false and initialize once"))); return
+        }
+        if hasSession { initializeSession(completion:completion); return }
+        startupHandoff = completion
+        DispatchQueue.main.asyncAfter(deadline:.now() + 2) { [weak self] in
+            guard let self = self, let pending = self.startupHandoff else { return }
+            self.startupHandoff = nil
+            self.initializeSession(completion:pending)
+        }
+    }
+
+    public func restoreByHandoffCode(_ code: String, confirmPaidSwitch: Bool = false,
+                                     completion: @escaping (Result<[String:Any],Error>) -> Void) {
+        precondition(Thread.isMainThread)
+        guard code.range(of:"^[A-Za-z0-9_-]{20,64}$",options:.regularExpression) != nil,
+              sessionStorageError == nil, restoringCode == nil || restoringCode == code else {
+            completion(.failure(failure("Invalid code, unavailable storage or conflicting handoff"))); return
+        }
+        restoreCallbacks.append(completion)
+        guard restoringCode == nil else { return }
+        restoringCode = code
+        if let pending = startupHandoff { restoreCallbacks.append(pending); startupHandoff = nil }
+        func finish(_ result:Result<[String:Any],Error>){
+            let listeners = self.restoreCallbacks
+            self.restoreCallbacks = []; self.restoringCode = nil
+            listeners.forEach { $0(result) }
+        }
+        func start(){
+            self.beginAppHandoff(code) { result in
+                do {
+                    let claim = try result.get()
+                    guard claim["delayedHandoff"] as? Bool == true else { throw self.failure("Server upgrade required") }
+                    if claim["currentAccountType"] as? String == "same" {
+                        self.cancelAppHandoff { cancelled in
+                            switch cancelled {
+                            case .success: self.getAccount(completion:finish)
+                            case .failure(let error): finish(.failure(error))
+                            }
+                        }
+                        return
+                    }
+                    self.completeHandoff(switchConfirmed:true,confirmPaidSwitch:confirmPaidSwitch) { login in
+                        if case .success(let value) = login, let user = value["userId"] as? String {
+                            self.onUserChanged?(claim["previousUserId"] as? String,user)
+                        }
+                        finish(login)
+                    }
+                } catch { finish(.failure(error)) }
+            }
+        }
+        func after(_ result:Result<[String:Any],Error>){
+            switch result {
+            case .success: start()
+            case .failure(let error): finish(.failure(error))
+            }
+        }
+        if !initializationWaiters.isEmpty { initializationWaiters.append(after) }
+        else if !guestLoginWaiters.isEmpty { guestLoginWaiters.append(after) }
+        else { start() }
+    }
+    private func applyHandoffAccount(_ account:[String:Any]) {
+        var fields = tracker.runtimeFields
+        if let acquisition = account["acquisition"] as? [String:Any] {
+            fields.merge(acquisition) { _,new in new }
+        }
+        fields["user_id"] = account["userId"]
+        tracker.runtimeFields = fields
+    }
     public func beginAppHandoff(_ handoffId: String, completion: @escaping (Result<[String: Any], Error>) -> Void) {
         do {
             var p: [String: Any]
@@ -238,11 +314,14 @@ public final class MpClient {
         do {handoff("cancel",fields:handoffBody(try pendingHandoff())) {result in do {let value=try result.get();try self.saveHandoff(nil);completion(.success(value))}catch{completion(.failure(error))}}}catch {completion(.failure(error))}
     }
     public func completeAppHandoff(switchConfirmed: Bool, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        completeHandoff(switchConfirmed:switchConfirmed,confirmPaidSwitch:false,completion:completion)
+    }
+    private func completeHandoff(switchConfirmed: Bool, confirmPaidSwitch: Bool, completion: @escaping (Result<[String: Any], Error>) -> Void) {
         do {
             guard switchConfirmed else {throw failure("Explicit switch confirmation required")}
             var p=try pendingHandoff();let current=handoffHash(token ?? ""),generation=epoch
             guard current == p["oldTokenHash"] as? String || current == p["newTokenHash"] as? String else {throw failure("Session changed; start a new handoff")}
-            var body=handoffBody(p);body["switchConfirmed"]=true
+            var body=handoffBody(p);body["switchConfirmed"]=true;body["confirmPaidSwitch"]=confirmPaidSwitch
             handoff("status",fields:body) {result in
                 do {
                     let state=try result.get()
@@ -250,7 +329,7 @@ public final class MpClient {
                         self.getAccount {account in
                             do {
                                 let value=try account.get();guard value["userId"] as? String == p["newUserId"] as? String else {throw self.failure("Handoff account mismatch")}
-                                self.tracker.runtimeFields["user_id"]=value["userId"]
+                                self.applyHandoffAccount(value)
                                 if state["status"] as? String == "acknowledged" {try self.saveHandoff(nil);completion(.success(value))}
                                 else {self.handoff("ack",fields:body,authenticated:true) {result in do {_ = try result.get();try self.saveHandoff(nil);completion(.success(value))}catch{completion(.failure(error))}}}
                             } catch {completion(.failure(error))}
@@ -266,7 +345,7 @@ public final class MpClient {
                             self.getAccount {result in
                                 do {
                                     let account=try result.get();guard account["userId"] as? String == user else {throw self.failure("Handoff account mismatch")}
-                                    self.tracker.runtimeFields["user_id"]=user
+                                    self.applyHandoffAccount(account)
                                     self.handoff("ack",fields:body,authenticated:true) {result in do {_ = try result.get();try self.saveHandoff(nil);completion(.success(login))}catch{completion(.failure(error))}}
                                 } catch {completion(.failure(error))}
                             }
@@ -370,7 +449,12 @@ public final class MpClient {
             guard request == self.sequence else { completion(.failure(self.failure("Superseded response"))); return }
             if case .success(let value) = result, let user = value["user"] as? [String: Any], let id = user["userId"] as? String {
                 let ab = (try? JSONSerialization.data(withJSONObject: value["experiments"] as? [String: Any] ?? [:])) ?? Data("{}".utf8)
-                self.tracker.runtimeFields = ["user_id": id, "ab_snapshot": String(data: ab, encoding: .utf8) ?? "{}", "config_version": value["configVersion"] as? String ?? ""]
+                let account = user["account"] as? [String:Any]
+                var fields = account?["acquisition"] as? [String:Any] ?? [:]
+                fields["user_id"] = id
+                fields["ab_snapshot"] = String(data: ab, encoding: .utf8) ?? "{}"
+                fields["config_version"] = value["configVersion"] as? String ?? ""
+                self.tracker.runtimeFields = fields
             }
             completion(result)
         }

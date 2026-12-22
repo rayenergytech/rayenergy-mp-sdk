@@ -1,5 +1,33 @@
 # SDK 更新记录
 
+## 2.1.7 (2026-12-22)
+
+- Android、iOS、Flutter 原生支持延迟承接、两秒启动等待和账号变更通知。需配套中台，Web 沿用 mp_handoff。
+
+## 2.1.5 (2026-12-17)
+
+- Web 自动广告归因在登录后同步 Adjust 回调中的广告名称和 ID，支持同来源补齐。需要配套中台接口。其他端仅同步发行版本号。
+
+## 2.1.4 (2026-12-08)
+
+- Web SDK 可选 `webMonitoringIdentityProvider`，非阻塞登记当前已登录浏览器的 Adjust Web 身份。新增 `syncWebMonitoringIdentity()`，用于用户授权变化或主动刷新。
+- 新旧下单协议兼容，无需升级其他客户端。新能力随中台 2.1.4 Web 套件部署，旧订单不自动补写。
+
+## 2.1.3 (2026-12-08)
+
+- Web SDK 新增可选的短时多浏览器会话交接。页面会话就绪后生成地址栏链接，可重复兑换同一用户的正常会话；旧版交接流程和现有 SDK 默认行为不变。
+- 已恢复会话可从中台续带非自然获客渠道及广告属性；保留目标页面的新广告来源，自然流不继承。
+- 需先部署中台新接口，再启用 APP 的浏览器游客恢复和站点 SDK 的 `webSessionLink`。Android、iOS、Flutter 只同步统一版本号。
+
+## 2.1.2 (2026-12-04)
+
+- Web 新增可选 Adjust 广告归因采集，支持落地链接、按 APP 缓存及归因回调桥接。不影响未开启的项目。
+
+## 2.1.1 (2026-12-03)
+
+- Web startup events wait for login and send immediately after identification. Opt-in reliable batching adds IndexedDB recovery and an important-event fast lane. Registration and tracking protocols remain compatible.
+- Native SDKs share the source package version without behavior changes.
+
 ## 2.1.0 (2026-11-27)
 
 - Web 新增可选 `webSessionProvider`，凭业务会话静默恢复同一普通游客。无凭据时签发独立正常游客。原有 Web 和其他端接入不自动启用。
@@ -161,3 +189,7 @@ Flutter 2.0.0 需要 Flutter 3.47+ 和 Dart 3.11+。Flutter Android 宿主需支
 ## 1.0.0 — 历史版本（未建立完整发布记录）
 
 四端曾使用固定的 1.0.0，期间存在多次功能修改，未逐次递增版本。无法可靠还原每个历史下载包的独立版本日期；请通过原文件内容或当时的代码提交核对，不补造历史发布记录。
+
+## 2.1.6 广告归因名称和 ID
+
+Web 开启 autoAdAttribution 时，落地页和 Adjust 返回的 campaign、adgroup、creative 末尾半角或全角括号内的 5–32 位数字拆到对应的 _id 字段，按字符串保存。已有独立 ID 冲突时保留原值。旧 SDK 归因在服务端兼容读取。分析按当前 APP 和渠道内的层级 ID 显示名称（ID）。缺少 ID 的历史属性需通过 AcquisitionBackfill 先预览再应用，仅在同一渠道及上级名称和 ID 完整匹配且候选唯一时补齐。原始事件不改写。

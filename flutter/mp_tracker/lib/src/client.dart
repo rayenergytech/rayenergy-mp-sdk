@@ -252,6 +252,75 @@ class MpClient {
     if(id==null||!RegExp(r'^[A-Za-z0-9_-]{20,64}$').hasMatch(id))throw ArgumentError('Missing handoff context');
     return {...await _handoff('resolve',{'handoffId':id}),'handoffId':id};
   }
+  /// Use autoGuestLogin:false. A late source future still performs the switch.
+  Future<void> initializeWithHandoff(Future<String?> source) async {
+    await ready;
+    if(autoGuestLogin || tracker.clientPlatform==3)throw StateError('Native autoGuestLogin:false required');
+    final first=Completer<void>();
+    var timedOut=false;
+    final timer=Timer(const Duration(seconds:2),(){
+      timedOut=true;
+      initializeSession().then<void>((_)=>first.complete(),onError:first.completeError);
+    });
+    Future<void> receive() async {
+      try {
+        final code=await source;
+        timer.cancel();
+        if(code!=null && code.isNotEmpty){
+          await restoreByHandoffCode(code);
+        }else if(!timedOut){
+          await initializeSession();
+        }
+        if(!timedOut)first.complete();
+      } catch(e,st) {
+        timer.cancel();
+        if(!timedOut){first.completeError(e,st);}else{
+          lastHandoffError=e;
+          try{onHandoffError?.call(e);}catch(_){}
+        }
+      }
+    }
+    unawaited(receive());
+    return first.future;
+  }
+  Object? lastHandoffError;
+  void Function(Object error)? onHandoffError;
+  void Function(String? previous,String current)? onUserChanged;
+  Future<JsonMap>? _restoring;
+  String? _restoringCode;
+  Future<JsonMap> restoreByHandoffCode(String code,{bool confirmPaidSwitch=false}){
+    if(_restoring!=null){
+      if(code==_restoringCode)return _restoring!;
+      return Future.error(StateError('Another handoff is running'));
+    }
+    lastHandoffError=null;
+    _restoringCode=code;
+    return _restoring=_restoreCode(code,confirmPaidSwitch).whenComplete((){
+      _restoring=null;_restoringCode=null;
+    });
+  }
+  Future<JsonMap> _restoreCode(String code,bool confirm) async {
+    if(!RegExp(r'^[A-Za-z0-9_-]{20,64}$').hasMatch(code))throw ArgumentError('Invalid handoff code');
+    await ready;
+    final starting=_initialization;
+    if(starting!=null)await starting;
+    final guest=_guestLogin;
+    if(guest!=null)await guest;
+    if(_closed||sessionStorageError!=null)throw StateError('Session unavailable');
+    final claim=await beginAppHandoff(code);
+    if(claim['delayedHandoff']!=true)throw StateError('Server upgrade required');
+    if(claim['currentAccountType']=='same'){
+      await cancelAppHandoff();
+      return getAccount();
+    }
+    if(!['approved','delivered','acknowledged','recovery_expired'].contains(claim['status'])){
+      throw StateError('Handoff unavailable');
+    }
+    final login=await completeAppHandoff(switchConfirmed:true,confirmPaidSwitch:confirm);
+    final uid=login['userId'] as String;
+    try{onUserChanged?.call(claim['previousUserId'] as String?,uid);}catch(_){}
+    return login;
+  }
   Future<JsonMap> beginAppHandoff(String handoffId) async {
     if(tracker.clientPlatform==3)throw StateError('Native client required');
     return _beginHandoff(handoffId);
@@ -275,16 +344,21 @@ class MpClient {
     if(generation!=_epoch||p['oldTokenHash']!=_handoffHash(_token??''))throw StateError('Session changed');
     return _handoff('claim',{'claimId':p['claimId'],'handoffId':handoffId,'challenge':_handoffHash(p['verifier'] as String)},hasSession);
   }
+  void _applyHandoff(JsonMap account){
+    final uid=account['userId'] as String;
+    final attrs=account['acquisition'];
+    tracker.setRuntimeContext(uid,{if(attrs is Map)...Map<String,dynamic>.from(attrs),'user_id':uid,'ab_snapshot':'{}','config_version':''});
+  }
   Future<JsonMap> appHandoffStatus() async {final p=await _pendingHandoff();if(p==null)throw StateError('No pending handoff');return _handoff('status',_handoffBody(p));}
   Future<void> cancelAppHandoff() async {final p=await _pendingHandoff();if(p==null)return;await _handoff('cancel',_handoffBody(p));await _saveHandoff(null);}
-  Future<JsonMap> completeAppHandoff({required bool switchConfirmed}) async {
+  Future<JsonMap> completeAppHandoff({required bool switchConfirmed,bool confirmPaidSwitch=false}) async {
     await _ready;await _writes;if(!switchConfirmed)throw StateError('Explicit switch confirmation required');
     final p=await _pendingHandoff();if(p==null)throw StateError('No pending handoff');
     final current=_handoffHash(_token??''),generation=_epoch;
     if(current!=p['oldTokenHash']&&current!=p['newTokenHash'])throw StateError('Session changed; start a new handoff');
-    final body={..._handoffBody(p),'switchConfirmed':true};
+    final body={..._handoffBody(p),'switchConfirmed':true,if(confirmPaidSwitch)'confirmPaidSwitch':true};
     final state=await _handoff('status',body);
-    if(['acknowledged','delivered','recovery_expired'].contains(state['status'])&&current==p['newTokenHash']){final account=await getAccount();if(account['userId']!=p['newUserId'])throw StateError('Handoff account mismatch');tracker.updateRuntimeUser(account['userId'] as String);if(state['status']!='acknowledged')await _handoff('ack',body,true);await _saveHandoff(null);return account;}
+    if(['acknowledged','delivered','recovery_expired'].contains(state['status'])&&current==p['newTokenHash']){final account=await getAccount();if(account['userId']!=p['newUserId'])throw StateError('Handoff account mismatch');_applyHandoff(account);if(state['status']!='acknowledged')await _handoff('ack',body,true);await _saveHandoff(null);return account;}
     final login=await _handoff('redeem',body);final credential=login['accessToken'];
     if(credential is! String||credential.isEmpty||login['userId'] is! String)throw StateError('Invalid handoff session');
     p['newTokenHash']=_handoffHash(credential);p['newUserId']=login['userId'];await _saveHandoff(p);
@@ -299,7 +373,7 @@ class MpClient {
     _token=credential;_epoch++;_sequence++;sessionStorageError=null;
     tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});try{onSessionChanged?.call();}catch(_){}
     final account=await getAccount();if(account['userId']!=login['userId'])throw StateError('Handoff account mismatch');
-    tracker.updateRuntimeUser(login['userId'] as String);
+    _applyHandoff(account);
     await _handoff('ack',body,true);await _saveHandoff(null);return login;
   }
   Future<JsonMap> reportAppHandoff(String eventType,{String? handoffId,String? eventId}) {
@@ -356,7 +430,9 @@ class MpClient {
     try{value=await _post('/api/v1/client/runtime/config',_context);}on MpAccountDeletedRecovery catch(e){if(_closed||e.epoch!=_epoch||e.sequence!=_sequence)rethrow;return e.configuration;}
     if(request!=_sequence)throw StateError('Superseded response');
     final user=value['user'] as Map;
-    tracker.setRuntimeContext(user['userId'] as String,{'user_id':user['userId'],'ab_snapshot':jsonEncode(value['experiments']??{}),'config_version':value['configVersion']});
+    final account=user['account'];
+    final acquisition=account is Map?account['acquisition']:null;
+    tracker.setRuntimeContext(user['userId'] as String,{if(acquisition is Map)...Map<String,dynamic>.from(acquisition),'user_id':user['userId'],'ab_snapshot':jsonEncode(value['experiments']??{}),'config_version':value['configVersion']});
     return value;
   }
   void close(){if(_closed)return;tracker.cancelStartupIdentity();try { onSessionChanged?.call(); } catch (_) {}_closed=true;_epoch++;_sequence++;_token=null;tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});if(_ownsHttp)_http.close();}
