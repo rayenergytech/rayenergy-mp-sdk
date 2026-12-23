@@ -13,7 +13,7 @@ dependencies:
     git:
       url: https://github.com/rayenergytech/rayenergy-mp-sdk.git
       path: flutter/mp_tracker
-      ref: v2.1.9
+      ref: v2.0.0 # 待标签发布后使用
 ```
 
 ```dart
@@ -223,3 +223,20 @@ SDK 不再读取安装级首次渠道缓存来覆盖当前值。升级保留安�
 ## 广告收入（SDK 1.5.9）
 
 新增 `beginAdImpression` 和 `reportAdRevenue`，使用同次曝光句柄关联eCPM预估与收入回调，冻结曝光时身份；金额必须传十进制字符串及显式单位，不能重复换算。完整字段与各端示例见SDK下载包内的 `docs/广告收入接入与ROI口径.md`。
+
+## Flutter 2.1.9 共享 HTTP 客户端与业务 POST
+
+在初始化采集和创建 MpClient 之前设置 `MpTracker.debugHttpClient = sharedClient`。显式传给 MpClient 的 transport 优先。SDK 不关闭外部客户端，宿主应在两端停止使用后清空静态引用并自行关闭。调试时避免记录令牌和购买凭证。
+
+```dart
+final result = await client.post('/api/v1/client/commerce/orders/$orderNo/verify?appId=$appId', proof);
+await client.post(path, {}, includeBody: false, allowEmptyData: true);
+```
+
+path 使用当前 API 域名下以 / 开头的可信路径，调用需要登录。默认发送 JSON，要求成功响应的 data 为对象。includeBody 为 false 时不发请求体和 JSON Content-Type。allowEmptyData 仅接受 HTTP 2xx、code 为 0 且 data 缺失或为 null 的 JSON，返回空 Map，不适用于无响应体的 HTTP 204。业务错误仍抛出 MpApiException。
+
+## 2.1.11 自动同步 Adjust 监测身份
+
+先初始化项目自己的 Adjust SDK。确认允许监测及账号关联后，在创建 MpClient 时传入 `monitoringConsent: true`。默认关闭，不能用 SDK 已安装代替授权。登录后异步读取，身份晚到或网络失败时有限重试。没有有效身份时不阻塞登录、支付或发货。普通下单无需逐笔传 Adjust ID。
+
+仅 Flutter iOS 和 Android 自动读取。使用已安装 adjust_sdk 插件的 com.adjust.sdk/api 通道 getAdid 方法。若插件更改通道，改用 client.bindAdjustAdid(Adjust.getAdid)。手动调用 bindAdjustAdid 可替换自动读取。撤回时在退出登录前传入 null 解除绑定，后续初始化也应关闭 monitoringConsent。切换正式和沙盒环境时使用相应的客户端和登录会话。

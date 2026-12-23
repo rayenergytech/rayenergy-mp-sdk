@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'dart:async';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
@@ -42,7 +43,7 @@ class SecureMpSessionStorage implements MpSessionStorage {
 /// Business facade sharing the tracker's actual client and installation identity.
 class MpClient {
   MpClient({required this.tracker, required String apiBase, required String appCode,
-    int? versionCode, this.guestRestoreMode, this.autoGuestLogin=true, this.webRecovery=false, this.onInitializationError, this.paymentEnvironment='production', String? paymentChannel, JsonMap contextFields=const {}, http.Client? transport, MpSessionStorage? sessionStorage})
+    int? versionCode, bool monitoringConsent=false, this.guestRestoreMode, this.autoGuestLogin=true, this.webRecovery=false, this.onInitializationError, this.paymentEnvironment='production', String? paymentChannel, JsonMap contextFields=const {}, http.Client? transport, MpSessionStorage? sessionStorage})
     : _base=apiBase.replaceFirst(RegExp(r'/$'), ''), _http=transport??MpTracker.debugHttpClient??http.Client(), _ownsHttp=transport==null&&MpTracker.debugHttpClient==null,
       _sessionStorage=sessionStorage??const SecureMpSessionStorage(),
       _baseContext={'appCode':appCode,'platform':tracker.clientPlatform,'deviceId':tracker.deviceId,
@@ -57,6 +58,9 @@ class MpClient {
     tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});
     tracker.setCollectionTokenProvider(tracker.collectionEndpoint == _base ? () => _closed ? null : _token : null);
     _ready=_restore();
+    if (monitoringConsent && tracker.clientPlatform != 3) {
+      bindAdjustAdid(() => const MethodChannel('com.adjust.sdk/api').invokeMethod<String>('getAdid'));
+    }
     final startupEpoch=_epoch,startupSequence=_sequence;
     _startupReady=Future<void>(()async{
       await _ready;
@@ -159,18 +163,19 @@ class MpClient {
     if(authenticated && credential==null)throw StateError('Login required');
     final response=await tracker.measureOperation(path.endsWith('/runtime/config')?'client.runtime_config':path.endsWith('/login/guest')?'client.guest_login':'client.request', () => _http.post(Uri.parse('$_base$path'),headers:{if(includeBody)'Content-Type':'application/json','X-Payment-Environment':paymentEnvironment,if(authenticated)'Authorization':'Bearer $credential',if(authenticated&&tracker.recoveryId!=null)'X-Guest-Recovery-Id':tracker.recoveryId!},body:includeBody?jsonEncode(body):null).timeout(const Duration(seconds:15)));
     if(generation!=_epoch)throw StateError('Session changed; discarded response');
+    final manageSession=authenticated && path!='/api/v1/client/commerce/monitoring/native';
     final Object? decoded;
-    try{decoded=jsonDecode(response.body);}catch(_){if(authenticated&&response.statusCode==401){_autoGuestEligible=false;await clearLocalSession();}rethrow;}
+    try{decoded=jsonDecode(response.body);}catch(_){if(manageSession&&response.statusCode==401){_autoGuestEligible=false;await clearLocalSession();}rethrow;}
     final statusCode = response.statusCode;
     final bodyMap = decoded is Map ? decoded : null;
     final rawCode = bodyMap?['code'];
     final code = rawCode is int ? rawCode : null;
-    if(authenticated&&code==40108){
+    if(manageSession&&code==40108){
       if(_deletedRecovery!=null&&_deletedRecoveryToken!=_token)throw StateError('Replacement session unavailable');
       final recovered=await _recoverDeletedSession();if(_closed||recovered['epoch']!=_epoch)throw StateError('Session changed; discarded recovery');
       throw MpAccountDeletedRecovery(Map<String,Object?>.from(recovered['configuration'] as Map),_epoch,recovered['sequence'] as int);
     }
-    if(authenticated&&(statusCode==401||code==40101||code==40302)){
+    if(manageSession&&(statusCode==401||code==40101||code==40302)){
       _autoGuestEligible=false;
       await clearLocalSession();
       final message = statusCode==401 ? 'Login expired' : bodyMap?['message']?.toString()??'Login expired';

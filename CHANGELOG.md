@@ -1,10 +1,20 @@
 # SDK 更新记录
 
-## 2.1.9 (2026-12-23)
+## 2.1.11 (2026-12-23)
 
-- Flutter 新增 `MpTracker.debugHttpClient`，采集请求和 `MpClient` 业务请求可共用外部 HTTP client，SDK 不关闭该 client。
-- Flutter 公开 `MpClient.post`，支持 `allowEmptyData` 和 `includeBody`，用于订阅校验、无请求体 POST 和业务自定义接口。默认仍要求响应 `data` 为对象；失败时继续抛出 `MpApiException`。
-- Web、Android、iOS 行为不变，继续使用已发布的 2.1.8 产物。
+四端 MpClient 增加 monitoringConsent，允许监测后自动读取 Adjust 标识并在登录后同步，保留手动绑定。配套中台支持续订继承原订单的待补齐设备关联。
+
+## 2.1.10 Web
+
+启用自动广告归因后默认优先使用入口链接渠道，自动 page_view 去除查询串和片段，不再读取未绑定账号的旧归因缓存。可用 preferEntryChannel: false 恢复旧行为。
+
+## 2.1.9 Flutter
+
+同步公开标签 v2.1.9。新增 MpTracker.debugHttpClient 和 MpClient.post，支持共享外部 HTTP 客户端、无请求体 POST 与可选空 data。
+
+## 2.1.9 Web
+
+新增点击标识识别、渠道别名、首次访客等待和账号归因重试。接入与迁移见 Web README。原生端保持 2.1.8。
 
 ## 2.1.8 (2026-12-22)
 

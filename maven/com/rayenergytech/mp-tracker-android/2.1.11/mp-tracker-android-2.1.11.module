@@ -1,0 +1,110 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "com.rayenergytech",
+    "module": "mp-tracker-android",
+    "version": "2.1.11",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "8.14.5"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "1.9.25"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "mp-tracker-android-2.1.11.aar",
+          "url": "mp-tracker-android-2.1.11.aar",
+          "size": 146976,
+          "sha512": "224b97ee4fd71891029a218e9410849687260a8696e1f9066bb0dc7ed42e588b395ca8a2a6669f7dc1ddad4d181b0ac2e9e8c8da2b2361fec906b7bd221b1c5e",
+          "sha256": "2e87e4d89630034dec3af5ab4f8b144cda0d19d5db97df92b075bd222ee4da78",
+          "sha1": "2ff7a8cf6f150fce514d2b0e4d90269d2242e2f7",
+          "md5": "1ed75c4e6741c8fd6262d7e1128fe4a7"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "com.android.installreferrer",
+          "module": "installreferrer",
+          "version": {
+            "requires": "2.2"
+          }
+        },
+        {
+          "group": "androidx.core",
+          "module": "core-ktx",
+          "version": {
+            "requires": "1.13.1"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "1.9.25"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "mp-tracker-android-2.1.11.aar",
+          "url": "mp-tracker-android-2.1.11.aar",
+          "size": 146976,
+          "sha512": "224b97ee4fd71891029a218e9410849687260a8696e1f9066bb0dc7ed42e588b395ca8a2a6669f7dc1ddad4d181b0ac2e9e8c8da2b2361fec906b7bd221b1c5e",
+          "sha256": "2e87e4d89630034dec3af5ab4f8b144cda0d19d5db97df92b075bd222ee4da78",
+          "sha1": "2ff7a8cf6f150fce514d2b0e4d90269d2242e2f7",
+          "md5": "1ed75c4e6741c8fd6262d7e1128fe4a7"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "mp-tracker-android-2.1.11-sources.jar",
+          "url": "mp-tracker-android-2.1.11-sources.jar",
+          "size": 22809,
+          "sha512": "ec2a7b3f0b264cf48d2a96fc151dc54fc4ca790859b237387df01f1d7811a91baf76bfbcbb28c8489fd483aab027db52dd35a953c98c353d77bbfd315adb3aaa",
+          "sha256": "fab465bc3be7a08d56fb0140e4f40dc0c90d0a1614155460bf3c3c1376fd33b3",
+          "sha1": "f7d1159b86f36dae722b8f4e99b4b85cc14544a7",
+          "md5": "1da8679eb9682cc6faa2083fd105dbc3"
+        }
+      ]
+    }
+  ]
+}

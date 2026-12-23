@@ -1,4 +1,5 @@
 import Foundation
+import ObjectiveC
 import CoreFoundation
 import CommonCrypto
 import Security
@@ -61,7 +62,7 @@ public final class MpClient {
     }
     private var epoch = 0
     private var sequence = 0
-    public init(apiBase: String, appCode: String, versionCode: Int? = nil, paymentChannel: String? = nil, contextFields: [String: String] = [:], paymentEnvironment: String = "production", tracker: MpTracker = .shared, guestRestoreMode: String? = nil, autoGuestLogin: Bool = true) {
+    public init(apiBase: String, appCode: String, versionCode: Int? = nil, paymentChannel: String? = nil, contextFields: [String: String] = [:], paymentEnvironment: String = "production", tracker: MpTracker = .shared, guestRestoreMode: String? = nil, autoGuestLogin: Bool = true, monitoringConsent: Bool = false) {
         precondition(guestRestoreMode == nil || guestRestoreMode == "same_user_restricted", "Unsupported guestRestoreMode")
         self.guestRestoreMode = guestRestoreMode
         self.autoGuestLogin = autoGuestLogin
@@ -87,6 +88,10 @@ public final class MpClient {
             tracker.setCollectionTokenProvider { [weak self] in self?.token }
         } else { tracker.setCollectionTokenProvider(nil) }
         autoGuestEligible=token == nil && sessionStorageError == nil
+        if monitoringConsent {
+            adjustReader = Self.readAdjustAdid
+            if token != nil { syncAdjust() }
+        }
         let startupEpoch=epoch,startupSequence=sequence
         if autoGuestLogin {DispatchQueue.main.async{[weak self] in
             guard let self=self,self.epoch==startupEpoch,self.sequence==startupSequence,!self.autoStartupCancelled else{return}
@@ -110,6 +115,15 @@ public final class MpClient {
         }
     }
     public typealias AdjustReader = (@escaping (String?) -> Void) -> Void
+    private static func readAdjustAdid(_ done: @escaping (String?) -> Void) {
+        let selector = NSSelectorFromString("adidWithCompletionHandler:")
+        guard let cls = NSClassFromString("Adjust"),
+              let method = class_getClassMethod(cls, selector) else { done(nil); return }
+        typealias Callback = @convention(block) (NSString?) -> Void
+        typealias Getter = @convention(c) (AnyObject, Selector, Callback) -> Void
+        let callback: Callback = { value in done(value as String?) }
+        unsafeBitCast(method_getImplementation(method), to: Getter.self)(cls as AnyObject, selector, callback)
+    }
     private var adjustReader: AdjustReader?
     private var adjustRun = 0
     public func bindAdjustAdid(_ reader: AdjustReader?) {
@@ -163,13 +177,13 @@ public final class MpClient {
                 guard generation == self.epoch else { completion(.failure(self.failure("Session changed; discarded response"))); return }
                 do {
                     if let error = error { throw error }
-                    if authenticated,let data=data,let object=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],object["code"] as? Int==40108 {
+                    if path != "/api/v1/client/commerce/monitoring/native", authenticated,let data=data,let object=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],object["code"] as? Int==40108 {
                         self.recoverDeletedSession { result in completion(result.flatMap { .failure(AccountDeletedRecovery(configuration:$0)) }) };return
                     }
-                    if authenticated, let status = response as? HTTPURLResponse, status.statusCode == 401 { self.autoGuestEligible=false;self.clearLocalSession(); throw self.failure("Login expired") }
+                    if path != "/api/v1/client/commerce/monitoring/native", authenticated, let status = response as? HTTPURLResponse, status.statusCode == 401 { self.autoGuestEligible=false;self.clearLocalSession(); throw self.failure("Login expired") }
                     guard let data = data, let status = response as? HTTPURLResponse,
                           let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw self.failure("Invalid response") }
-                    if authenticated && (status.statusCode == 401 || object["code"] as? Int == 40101 || object["code"] as? Int == 40302) { self.autoGuestEligible=false;self.clearLocalSession() }
+                    if path != "/api/v1/client/commerce/monitoring/native" && authenticated && (status.statusCode == 401 || object["code"] as? Int == 40101 || object["code"] as? Int == 40302) { self.autoGuestEligible=false;self.clearLocalSession() }
                     guard (200..<300).contains(status.statusCode), object["code"] as? Int == 0,
                           let value = object["data"] as? [String: Any] else { throw self.failure(object["message"] as? String ?? "Request failed") }
                     completion(.success(value))
