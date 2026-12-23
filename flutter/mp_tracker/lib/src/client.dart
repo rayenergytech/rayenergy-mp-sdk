@@ -43,7 +43,7 @@ class SecureMpSessionStorage implements MpSessionStorage {
 class MpClient {
   MpClient({required this.tracker, required String apiBase, required String appCode,
     int? versionCode, this.guestRestoreMode, this.autoGuestLogin=true, this.webRecovery=false, this.onInitializationError, this.paymentEnvironment='production', String? paymentChannel, JsonMap contextFields=const {}, http.Client? transport, MpSessionStorage? sessionStorage})
-    : _base=apiBase.replaceFirst(RegExp(r'/$'), ''), _http=transport??http.Client(), _ownsHttp=transport==null,
+    : _base=apiBase.replaceFirst(RegExp(r'/$'), ''), _http=transport??MpTracker.debugHttpClient??http.Client(), _ownsHttp=transport==null&&MpTracker.debugHttpClient==null,
       _sessionStorage=sessionStorage??const SecureMpSessionStorage(),
       _baseContext={'appCode':appCode,'platform':tracker.clientPlatform,'deviceId':tracker.deviceId,
         'versionCode':versionCode ?? tracker.versionCode,if(paymentChannel!=null)'paymentChannel':paymentChannel} {
@@ -149,7 +149,7 @@ class MpClient {
     return _writes;
   }
   Future<void> clearLocalSession(){tracker.cancelStartupIdentity();return setSession(null);}
-  Future<JsonMap> _post(String path, JsonMap body, {bool authenticated=true}) async {
+  Future<JsonMap> _post(String path, JsonMap body, {bool authenticated=true, bool allowEmptyData=false, bool includeBody=true}) async {
     if(_closed)throw StateError('Client closed');
     if(!['production','sandbox'].contains(paymentEnvironment))throw ArgumentError('Invalid paymentEnvironment');
     final generation=_epoch;
@@ -157,7 +157,7 @@ class MpClient {
     if(_closed||generation!=_epoch)throw StateError('Session changed; discarded request');
     final credential=_token;
     if(authenticated && credential==null)throw StateError('Login required');
-    final response=await tracker.measureOperation(path.endsWith('/runtime/config')?'client.runtime_config':path.endsWith('/login/guest')?'client.guest_login':'client.request', () => _http.post(Uri.parse('$_base$path'),headers:{'Content-Type':'application/json','X-Payment-Environment':paymentEnvironment,if(authenticated)'Authorization':'Bearer $credential',if(authenticated&&tracker.recoveryId!=null)'X-Guest-Recovery-Id':tracker.recoveryId!},body:jsonEncode(body)).timeout(const Duration(seconds:15)));
+    final response=await tracker.measureOperation(path.endsWith('/runtime/config')?'client.runtime_config':path.endsWith('/login/guest')?'client.guest_login':'client.request', () => _http.post(Uri.parse('$_base$path'),headers:{if(includeBody)'Content-Type':'application/json','X-Payment-Environment':paymentEnvironment,if(authenticated)'Authorization':'Bearer $credential',if(authenticated&&tracker.recoveryId!=null)'X-Guest-Recovery-Id':tracker.recoveryId!},body:includeBody?jsonEncode(body):null).timeout(const Duration(seconds:15)));
     if(generation!=_epoch)throw StateError('Session changed; discarded response');
     final Object? decoded;
     try{decoded=jsonDecode(response.body);}catch(_){if(authenticated&&response.statusCode==401){_autoGuestEligible=false;await clearLocalSession();}rethrow;}
@@ -177,6 +177,9 @@ class MpClient {
       throw MpApiException(message,statusCode:statusCode,code:code);
     }
     final data = bodyMap?['data'];
+    if(statusCode>=200 && statusCode<300 && code==0 && allowEmptyData && data==null){
+      return <String,Object?>{};
+    }
     if(statusCode<200 || statusCode>=300 || code!=0 || data is! Map){
       final message = bodyMap==null ? 'Invalid response' : bodyMap['message']?.toString()??'Request failed';
       throw MpApiException(message,statusCode:statusCode,code:code);
@@ -467,4 +470,5 @@ class MpClient {
     return value;
   }
   void close(){if(_closed)return;tracker.cancelStartupIdentity();try { onSessionChanged?.call(); } catch (_) {}_closed=true;_epoch++;_sequence++;_token=null;tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});if(_ownsHttp)_http.close();}
+  Future<JsonMap> post(String path, JsonMap body, {bool allowEmptyData=false, bool includeBody=true}) => _post(path, body, allowEmptyData:allowEmptyData, includeBody:includeBody);
 }

@@ -72,6 +72,9 @@ class HttpTrackerTransport implements AuthenticatedTrackerTransport {
 
 /// Initialize once in the main isolate after privacy consent, before runApp.
 class MpTracker with WidgetsBindingObserver {
+  /// Optional shared HTTP client, for example Alice's client. Not closed by the SDK.
+  static http.Client? debugHttpClient;
+
   MpTracker._(this._core, this._networkSubscription, this._observeLifecycle, {required this.versionCode, this.recoveryId, this.sessionScope = ''});
   final int? versionCode;
   final String? recoveryId;
@@ -179,7 +182,7 @@ class MpTracker with WidgetsBindingObserver {
         config: config,
         platform: platform,
         storage: identity,
-        transport: HttpTrackerTransport(timeout: config.requestTimeout),
+        transport: HttpTrackerTransport(client: MpTracker.debugHttpClient, timeout: config.requestTimeout),
         environment: () {
           final dispatcher = WidgetsBinding.instance.platformDispatcher;
           final locale = dispatcher.locale;

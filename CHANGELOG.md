@@ -1,5 +1,11 @@
 # SDK 更新记录
 
+## 2.1.9 (2026-12-23)
+
+- Flutter 新增 `MpTracker.debugHttpClient`，采集请求和 `MpClient` 业务请求可共用外部 HTTP client，SDK 不关闭该 client。
+- Flutter 公开 `MpClient.post`，支持 `allowEmptyData` 和 `includeBody`，用于订阅校验、无请求体 POST 和业务自定义接口。默认仍要求响应 `data` 为对象；失败时继续抛出 `MpApiException`。
+- Web、Android、iOS 行为不变，继续使用已发布的 2.1.8 产物。
+
 ## 2.1.8 (2026-12-22)
 
 Android、iOS 和 Flutter 原生端增加 bindAdjustAdid。取得授权后绑定 Adjust 读取方法，登录后异步同步并重试，支持延迟补齐订单。传 null 解除绑定。

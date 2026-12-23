@@ -13,7 +13,7 @@ dependencies:
     git:
       url: https://github.com/rayenergytech/rayenergy-mp-sdk.git
       path: flutter/mp_tracker
-      ref: v2.0.0 # 待标签发布后使用
+      ref: v2.1.9
 ```
 
 ```dart

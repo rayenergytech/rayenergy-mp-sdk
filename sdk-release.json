@@ -1,6 +1,6 @@
 {
-  "version": "2.1.8",
-  "tag": "v2.1.8",
+  "version": "2.1.9",
+  "tag": "v2.1.9",
   "web": {
     "url": "https://raw.githubusercontent.com/rayenergytech/rayenergy-mp-sdk/v2.1.8/npm/rayenergytech-mp-web-sdk-2.1.8.tgz",
     "sha256": "6eadb2719b7117229667f5723b2001eb121b8d75bceb689a6bd9bd0df2e5a18a"
@@ -16,6 +16,6 @@
   "flutter": {
     "repository": "https://github.com/rayenergytech/rayenergy-mp-sdk.git",
     "path": "flutter/mp_tracker",
-    "ref": "v2.1.8"
+    "ref": "v2.1.9"
   }
 }
