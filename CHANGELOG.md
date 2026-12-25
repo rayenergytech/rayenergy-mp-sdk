@@ -1,5 +1,9 @@
 # SDK 更新记录
 
+## 2.1.14 (APP Adjust ADID)
+
+**重要：不兼容变更** 2.1.14 起 Android、iOS、Flutter 原生端 MpClient 的 monitoringConsent 默认从 false 改为 true。先初始化项目自己的 Adjust SDK。使用已有登录态或新登录后自动尝试读取 Adjust ADID 并同步。Web 不变。升级前检查应用隐私设置，未获所需许可或用户拒绝时显式传 false。运行中撤回时在退出前调用 bindAdjustAdid(null)，Swift 传 nil，后续初始化传 false。开关不会弹窗或取得用户授权。中台已有接口无需部署。验证登录后 monitoring/native 返回 registered=true，关闭时不自动读取或上传。回退到 2.1.13 仅恢复旧默认值，已同步数据不会自动撤回。iOS 编译及真机联调未在 Windows 验证。
+
 ## 2.1.13 (Adjust 自动接入)
 
 新增可选的一次性绑定，保留 2.1.12 手动转发接口。Web 生成承接链接时附带允许的广告维度。原生端接收直达与延迟链接，按 APP 和目标校验，登录后通知业务。无需改数据库或重新部署中台。旧项目需按各端说明绑定，不能同时启动两套登录。回退时移除新入口并锁定 2.1.12。Windows 上未验证 iOS 构建及 Adjust 真机安装回调。

@@ -44,7 +44,7 @@ class SecureMpSessionStorage implements MpSessionStorage {
 /// Business facade sharing the tracker's actual client and installation identity.
 class MpClient {
   MpClient({required this.tracker, required String apiBase, required String appCode,
-    int? versionCode, bool monitoringConsent=false, this.guestRestoreMode, this.autoGuestLogin=true, this.webRecovery=false, this.onInitializationError, this.paymentEnvironment='production', String? paymentChannel, JsonMap contextFields=const {}, http.Client? transport, MpSessionStorage? sessionStorage})
+    int? versionCode, bool monitoringConsent=true, this.guestRestoreMode, this.autoGuestLogin=true, this.webRecovery=false, this.onInitializationError, this.paymentEnvironment='production', String? paymentChannel, JsonMap contextFields=const {}, http.Client? transport, MpSessionStorage? sessionStorage})
     : _base=apiBase.replaceFirst(RegExp(r'/$'), ''), _http=transport??MpTracker.debugHttpClient??http.Client(), _ownsHttp=transport==null&&MpTracker.debugHttpClient==null,
       _sessionStorage=sessionStorage??const SecureMpSessionStorage(),
       _baseContext={'appCode':appCode,'platform':tracker.clientPlatform,'deviceId':tracker.deviceId,

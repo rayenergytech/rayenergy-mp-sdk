@@ -62,7 +62,7 @@ public final class MpClient {
     }
     private var epoch = 0
     private var sequence = 0
-    public init(apiBase: String, appCode: String, versionCode: Int? = nil, paymentChannel: String? = nil, contextFields: [String: String] = [:], paymentEnvironment: String = "production", tracker: MpTracker = .shared, guestRestoreMode: String? = nil, autoGuestLogin: Bool = true, monitoringConsent: Bool = false) {
+    public init(apiBase: String, appCode: String, versionCode: Int? = nil, paymentChannel: String? = nil, contextFields: [String: String] = [:], paymentEnvironment: String = "production", tracker: MpTracker = .shared, guestRestoreMode: String? = nil, autoGuestLogin: Bool = true, monitoringConsent: Bool = true) {
         precondition(guestRestoreMode == nil || guestRestoreMode == "same_user_restricted", "Unsupported guestRestoreMode")
         self.guestRestoreMode = guestRestoreMode
         self.autoGuestLogin = autoGuestLogin

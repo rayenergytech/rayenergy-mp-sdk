@@ -237,7 +237,7 @@ path 使用当前 API 域名下以 / 开头的可信路径，调用需要登录�
 
 ## 2.1.11 自动同步 Adjust 监测身份
 
-先初始化项目自己的 Adjust SDK。确认允许监测及账号关联后，在创建 MpClient 时传入 `monitoringConsent: true`。默认关闭，不能用 SDK 已安装代替授权。登录后异步读取，身份晚到或网络失败时有限重试。没有有效身份时不阻塞登录、支付或发货。普通下单无需逐笔传 Adjust ID。
+**重要：不兼容变更** 2.1.14 起 Android、iOS、Flutter 原生端 MpClient 的 monitoringConsent 默认从 false 改为 true。先初始化项目自己的 Adjust SDK。使用已有登录态或新登录后自动尝试读取 Adjust ADID 并同步。Web 不变。升级前检查应用隐私设置，未获所需许可或用户拒绝时显式传 false。运行中撤回时在退出前调用 bindAdjustAdid(null)，Swift 传 nil，后续初始化传 false。开关不会弹窗或取得用户授权。中台已有接口无需部署。验证登录后 monitoring/native 返回 registered=true，关闭时不自动读取或上传。回退到 2.1.13 仅恢复旧默认值，已同步数据不会自动撤回。iOS 编译及真机联调未在 Windows 验证。
 
 仅 Flutter iOS 和 Android 自动读取。使用已安装 adjust_sdk 插件的 com.adjust.sdk/api 通道 getAdid 方法。若插件更改通道，改用 client.bindAdjustAdid(Adjust.getAdid)。手动调用 bindAdjustAdid 可替换自动读取。撤回时在退出登录前传入 null 解除绑定，后续初始化也应关闭 monitoringConsent。切换正式和沙盒环境时使用相应的客户端和登录会话。
 
