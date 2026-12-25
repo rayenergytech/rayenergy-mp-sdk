@@ -125,7 +125,13 @@ class TrackerCore {
   final Set<String> _paramNames = {};
   JsonMap _common = {};
   final RuleContext _ruleContext = RuleContext();
-  Map<String, String> get ruleContext => _ruleContext.snapshot(eventFields: environment());
+  Map<String,String> _withChannel(Map<String,String> fields) {
+    final server = _runtimeFields['channel'];
+    final channel = server is String && !{'','organic','direct'}.contains(server.toLowerCase())
+        ? server : entryAds['channel'];
+    return {...fields, if(channel is String) 'channel': channel};
+  }
+  Map<String, String> get ruleContext => _withChannel(_ruleContext.snapshot(eventFields: environment()));
   JsonMap get webIdentityContext {
     if (platform != 'web') return {};
     final values = {..._common, ...environment()};
@@ -143,6 +149,7 @@ class TrackerCore {
   Set<String>? _startupIds = {};
   DateTime? _startupDeadline;
   void cancelStartupIdentity() { _startupIds = null; }
+  JsonMap entryAds = {};
   JsonMap _runtimeFields = {};
   void setRuntimeContext(String? userId, JsonMap fields) { setUserId(userId); _runtimeFields = Map.of(fields); }
   void updateRuntimeUser(String userId) { setUserId(userId); _runtimeFields['user_id']=userId; }
@@ -431,7 +438,7 @@ class TrackerCore {
   JsonMap _event(String name, JsonMap params, {String? description}) {
     final now = clock();
     final environmentFields = environment();
-    final context = _ruleContext.snapshot(eventFields: environmentFields);
+    final context = _withChannel(_ruleContext.snapshot(eventFields: environmentFields));
     final id = newEventId();
     if (_startupDeadline != null && now.isBefore(_startupDeadline!) && (_userId ?? '').isEmpty && ['app_install','app_launch','page_view'].contains(name)) _startupIds?.add(id);
     return _copy({
@@ -458,7 +465,7 @@ class TrackerCore {
       if (config.appVersionCode != null)
         'app_version_code': config.appVersionCode,
       'timezone_offset': now.timeZoneOffset.inMinutes,
-      'common_fields': {..._common,..._runtimeFields,
+      'common_fields': {...entryAds,..._common,..._runtimeFields,
         if (context['adGroup'] != null) 'adgroup': context['adGroup'],
         if (context['adCreative'] != null) 'creative': context['adCreative']},
       'params': params,

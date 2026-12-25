@@ -253,3 +253,21 @@ path 使用当前 API 域名下以 / 开头的可信路径，调用需要登录�
 - iOS 主线程调用 `client.initializeWithAdjustLinks(target: "music://handoff", subscribe: subscribe, onLink: onLink, onReady: onReady)`。subscribe 接收 URL 回调，接入系统打开链接和 Adjust delegate。也可调用 `client.handleAdjustLink(url, target: "music://handoff", completion: onLink)`。
 - Flutter 调用 `await client.initializeWithAdjustLinks(links.stream, target: 'music://handoff')`，links 为 StreamController<String>，入口统一执行 `links.add(uri.toString())`。已有自动游客登录时仅调用 `await client.handleAdjustLink(uri.toString(), target: 'music://handoff')`。通过 onUserChanged 更新业务会话，onHandoffError 处理晚到错误。销毁时调用 close。
 - 原生宿主自行注销监听，避免跨账号或跨 APP 重用。直达 URI 或单层 deep_link / adj_deep_link 中需包含同一 appCode 和唯一 mp_handoff。来自不可信来源的 URL 不得直接转交。只解析承接数据，归因沿用中台下发的 acquisition。
+
+## 2.1.13 自动接收 Adjust 链接
+
+仅用于自己控制的链接和目标。请先配置系统 Scheme 或已验证的应用链接、Adjust 平台和所需隐私授权。链接含登录凭据，不能记录或公开分享。初始化选择下列新入口或原手动流程之一。使用 autoGuestLogin=false。先安装已有回调和 SDK 监听，再初始化 Adjust。固定 target 必须和 Web 一致，外层域名仅列真实使用的可信域名。切换 APP 时停止旧监听。
+
+* Web 调用 getAdjustHandoffLink() 时，已启用广告采集且存在非自然归因才追加 channel、campaign、adgroup、creative 及后三项 ID。可在 adjustHandoff 设 forwardAds:false 禁止附带。禁止传递整页参数。
+* Flutter 在 WidgetsFlutterBinding.ensureInitialized() 后、runApp 前调用
+  `final ready = client.initializeWithAdjust(config, target: 'music://handoff', trustedHosts: {'app.adjust.com'});`，
+  然后 `Adjust.initSdk(config); await ready;`。config 是 Adjust SDK 5 的 AdjustConfig。监听 Flutter 默认启动路由、路由通知和延迟回调。请启用系统链接向 Flutter 路由分发。若路由插件先消费或只给相对路径，请沿用原 links.stream 接口。退出调用 client.close()。
+* Android 使用支持 OnNewIntentProvider 的 ComponentActivity，主线程创建
+  `val routes = MpAdjustRoutes(client, "music://handoff", setOf("app.adjust.com"), onLink)`，
+  调用 `routes.start(this, adjustConfig, onReady)` 后再初始化 Adjust。重建时 routes.bind(this)，结束调用 routes.close()。适配 Adjust 5 的 onDeferredDeeplinkResponseListener 字段，版本不兼容时改用手动入口。
+* iOS 主线程强引用 `let routes = MpAdjustRoutes(client: client, target: "music://handoff", hosts: ["app.adjust.com"], onLink: onLink)`，
+  `try routes.start(config: config, ready: onReady)` 后初始化 Adjust。SwiftUI 14+ 根视图加 `.mpAdjustLinks(routes)`。UIKit 仍需在启动或打开 URL、Universal Link 的系统入口调用 routes.open(url)。保留原 AdjustDelegate 的强引用。结束调用 routes.stop()。绑定失败沿用旧入口。
+
+链接必须携带匹配的 appCode。没有承接码时仍可采集非自然渠道和广告信息，正常登录。有效码调用现有承接接口，保留付费账号切换确认。启动等待约 2 秒，超时后继续监听。服务端已有非自然归因优先，链接广告作为后续事件的补充，不直接改写历史用户属性。业务在 onUserChanged 中丢弃旧账号缓存、重新请求会员和权益。收到普通会话变更时勿直接判定为恢复成功。
+
+验证时分别检查冷启动、前台打开、延迟安装、跨 APP 拒绝、重复回调和原有回调。iOS 编译及商店安装链路须在对应环境验证。

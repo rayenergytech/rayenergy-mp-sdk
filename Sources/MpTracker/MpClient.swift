@@ -76,6 +76,7 @@ public final class MpClient {
         self.tracker = tracker
         var body: [String: Any] = ["appCode": appCode, "platform": 1, "versionCode": versionCode, "deviceId": DeviceInfo.shared.deviceId]
         if let channel = paymentChannel { body["paymentChannel"] = channel }
+        tracker.entryAds = [:]
         tracker.setRuleContext(contextFields.filter { ["country", "language", "channel", "adGroup", "adCreative"].contains($0.key) }.mapValues { $0 as Any })
         baseContext = body
         var sessionScope = [self.apiBase, appCode, "1", DeviceInfo.shared.deviceId]
@@ -100,6 +101,7 @@ public final class MpClient {
     }
     public func setSession(_ accessToken: String?) {
         precondition(Thread.isMainThread)
+        if token != nil { tracker.entryAds = [:] }
         epoch += 1; sequence += 1; token = accessToken.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         if adjustReader != nil { syncAdjust() }
         do { try sessionStore.write(token); sessionStorageError = nil }
@@ -107,7 +109,7 @@ public final class MpClient {
         tracker.runtimeFields = ["user_id": "", "ab_snapshot": "{}", "config_version": ""]
         onSessionChanged?()
     }
-    public func clearLocalSession() { tracker.cancelStartupIdentity(); setSession(nil) }
+    public func clearLocalSession() { tracker.entryAds = [:]; tracker.cancelStartupIdentity(); setSession(nil) }
     private func failure(_ message: String) -> NSError { NSError(domain: "MpClient", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     private func validateGuestRestore(_ login: [String: Any]) throws {
         if let requested = guestRestoreMode, login["guestRestoreMode"] as? String != requested {
@@ -320,12 +322,29 @@ public final class MpClient {
         if let fragment = uri.percentEncodedFragment, fragment.hasPrefix("mp_handoff=") {
             codes.append(String(fragment.dropFirst("mp_handoff=".count)))
         }
+        let ads = MpAdjustRoutes.ads(items) ?? MpAdjustRoutes.ads(fields)
+        if codes.isEmpty && uri.fragment == nil {
+            if let ads = ads {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, ["","organic","direct"].contains(
+                        (self.context["channel"] as? String ?? "").lowercased()) else { return }
+                    self.tracker.entryAds = ads
+
+                }
+            }
+        }
         guard codes.count == 1, let code = codes.first,
               code.range(of:"^[A-Za-z0-9_-]{20,64}$", options:.regularExpression) != nil else { return false }
         DispatchQueue.main.async { [weak self] in
             guard let self = self, self.lastAdjustCode != code else { return }
             self.restoreByHandoffCode(code) { result in
-                if case .success = result { self.lastAdjustCode = code }
+                if case .success = result {
+                    self.lastAdjustCode = code
+                    self.tracker.entryAds = [:]
+                    if ["","organic","direct"].contains((self.context["channel"] as? String ?? "").lowercased()) {
+                        self.tracker.entryAds = ads ?? [:]
+                    }
+                }
                 completion(result)
             }
         }
@@ -382,6 +401,7 @@ public final class MpClient {
         else { start() }
     }
     private func applyHandoffAccount(_ account:[String:Any]) {
+        tracker.entryAds = [:]
         var fields = tracker.runtimeFields
         if let acquisition = account["acquisition"] as? [String:Any] {
             fields.merge(acquisition) { _,new in new }

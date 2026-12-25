@@ -6,6 +6,7 @@ public final class MpTracker {
     public static let shared = MpTracker()
     public var isStarted = true
     func cancelStartupIdentity() {}
+    var entryAds: [String:String] = [:]
     public var runtimeFields: [String: Any] = [:]
     public let collectionEndpoint = "https://mp-client.invalid"
     private var collectionTokenProvider: (() -> String?)?

@@ -239,6 +239,7 @@ class MpTracker with WidgetsBindingObserver {
   }) => _core.track(eventName, params: params, description: description);
   void setCommonFields(JsonMap fields) => _core.setCommonFields(fields);
   Map<String, String> get ruleContext => _core.ruleContext;
+  void setEntryAds(Map<String,String> fields) => _core.entryAds = Map.of(fields);
   void setRuleContext(JsonMap fields) => _core.setRuleContext(fields);
 
   /// null/empty clears login identity; it does not change installation identity.

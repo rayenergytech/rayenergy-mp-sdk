@@ -51,6 +51,7 @@ public final class MpTracker: NSObject {
     private var isForeground = true
     private var startupIds: Set<String>? = []
     private var startupDeadline = ProcessInfo.processInfo.systemUptime + 60
+    internal var entryAds: [String:String] = [:]
     internal var runtimeFields: [String: Any] = [:] {
         didSet {
             if let user = runtimeFields["user_id"] as? String, !user.isEmpty {
@@ -123,6 +124,7 @@ public final class MpTracker: NSObject {
             if key == "adGroup" || key == "adCreative" { fields[eventKey] = context[key] }
             else { event[eventKey] = context[key] }
         }
+        for (key,value) in entryAds where fields[key] == nil { fields[key] = value }
         event["common_fields"] = fields
         if ProcessInfo.processInfo.systemUptime < startupDeadline, (runtimeFields["user_id"] as? String ?? "").isEmpty, ["app_install", "app_launch", "page_view"].contains(eventName), let id = event["event_id"] as? String { startupIds?.insert(id) }
         store.add(event)
@@ -181,7 +183,11 @@ public final class MpTracker: NSObject {
         ruleContext.patch(fields)
     }
     internal func ruleContextSnapshot() -> [String: String] {
-        return ruleContext.snapshot(deviceLanguage: Locale.current.identifier)
+        var fields = ruleContext.snapshot(deviceLanguage: Locale.current.identifier)
+        if let channel = runtimeFields["channel"] as? String, !["","organic","direct"].contains(channel.lowercased()) {
+            fields["channel"] = channel
+        } else if let channel = entryAds["channel"] { fields["channel"] = channel }
+        return fields
     }
 
     /// 立即上报。

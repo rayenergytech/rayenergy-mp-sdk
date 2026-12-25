@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart' show MethodChannel;
 import 'dart:async';
 import 'dart:math';
@@ -53,6 +54,7 @@ class MpClient {
     final actualCode = versionCode ?? tracker.versionCode;
     if (tracker.versionCode != null && versionCode != null && tracker.versionCode != versionCode) throw ArgumentError('versionCode differs from tracker build code');
     if (actualCode == null || actualCode<0 || actualCode>2147483647 || appCode.isEmpty) throw ArgumentError('Invalid APP or versionCode');
+    tracker.setEntryAds({});
     tracker.setRuleContext({for(final key in ['country','language','channel','adGroup','adCreative']) if(contextFields.containsKey(key)) key:contextFields[key]});
     _sessionKey='mp_client_session_v1:'+base64Url.encode(utf8.encode(jsonEncode([_base,appCode,tracker.clientPlatform,tracker.deviceId,if(tracker.sessionScope.isNotEmpty)tracker.sessionScope])));
     tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});
@@ -137,6 +139,7 @@ class MpClient {
   bool _closed=false;
   Future<void> setSession(String? token) {
     if(_closed)throw StateError('Client closed');
+    if(_token!=null) tracker.setEntryAds({});
     _epoch++;_sequence++;_token=token==null||token.trim().isEmpty?null:token;
     if (_adjustReader != null) _syncAdjust();
     try { onSessionChanged?.call(); } catch (_) {}
@@ -152,7 +155,7 @@ class MpClient {
     });
     return _writes;
   }
-  Future<void> clearLocalSession(){tracker.cancelStartupIdentity();return setSession(null);}
+  Future<void> clearLocalSession(){tracker.setEntryAds({});tracker.cancelStartupIdentity();return setSession(null);}
   Future<JsonMap> _post(String path, JsonMap body, {bool authenticated=true, bool allowEmptyData=false, bool includeBody=true}) async {
     if(_closed)throw StateError('Client closed');
     if(!['production','sandbox'].contains(paymentEnvironment))throw ArgumentError('Invalid paymentEnvironment');
@@ -262,7 +265,7 @@ class MpClient {
     return {...await _handoff('resolve',{'handoffId':id}),'handoffId':id};
   }
   /// Use autoGuestLogin:false. A late source future still performs the switch.
-  Future<void> initializeWithHandoff(Future<String?> source) async {
+  Future<void> initializeWithHandoff(Future<String?> source, {void Function()? onRestored}) async {
     await ready;
     if(autoGuestLogin || tracker.clientPlatform==3)throw StateError('Native autoGuestLogin:false required');
     final first=Completer<void>();
@@ -278,6 +281,7 @@ class MpClient {
         if(code!=null && code.isNotEmpty){
           await restoreByHandoffCode(code);
           _lastAdjustCode=code;
+          onRestored?.call();
         }else if(!timedOut){
           await initializeSession();
         }
@@ -298,12 +302,29 @@ class MpClient {
   void Function(String? previous,String current)? onUserChanged;
   Future<JsonMap>? _restoring;
   String? _restoringCode;
+  _AdjustRoutes? _routes;
+  /// Attach before Adjust.initSdk. Existing callbacks and normal routing are preserved.
+  Future<void> initializeWithAdjust(Object config, {required String target,
+      Set<String> trustedHosts = const {}}) async {
+    if (_closed || _adjustLinks != null || _routes != null || autoGuestLogin ||
+        tracker.clientPlatform == 3) throw StateError('Native manual startup required');
+    final routes = _AdjustRoutes(config, target, trustedHosts);
+    _routes = routes;
+    try {
+      routes.attach();
+      await initializeWithAdjustLinks(routes.links.stream, target: target);
+    } catch (_) {
+      await stopAdjustLinks();
+      rethrow;
+    }
+  }
   StreamSubscription<String>? _adjustLinks;
   Future<void> initializeWithAdjustLinks(Stream<String> links, {required String target}) async {
     if (_closed || _adjustLinks != null || autoGuestLogin || tracker.clientPlatform == 3) {
       throw StateError('Native autoGuestLogin:false and a single link source required');
     }
     final first = Completer<String?>();
+    String? firstInput;
     void report(Object error) {
       lastHandoffError = error;
       onHandoffError?.call(error);
@@ -313,17 +334,34 @@ class MpClient {
         final code = _adjustCode(input, target);
         if (code == null || code == _lastAdjustCode) return;
         if (!first.isCompleted) {
+          firstInput=input;
           first.complete(code);
         } else {
           await handleAdjustLink(input, target: target);
         }
       } catch (error) { report(error); }
     }, onError: report);
-    await initializeWithHandoff(first.future);
+    await initializeWithHandoff(first.future, onRestored: () {
+      if(firstInput!=null) _applyEntryAds(_adsFor(firstInput!));
+    });
   }
   Future<void> stopAdjustLinks() async {
+    _routes?.detach();
+    _routes = null;
     await _adjustLinks?.cancel();
     _adjustLinks = null;
+  }
+  void _applyEntryAds(Map<String,String> ads) {
+    if(_closed || ads.isEmpty) return;
+    final old = (_context['channel'] ?? 'organic').toString().toLowerCase();
+    if (!{'','organic','direct'}.contains(old)) return;
+
+    tracker.setEntryAds(ads);
+  }
+  Map<String,String> _adsFor(String input) {
+    final outer=Uri.parse(input).queryParametersAll;
+    final nested=outer['deep_link']??outer['adj_deep_link'];
+    return readAdjustAds(outer,nested==null?outer:Uri.parse(nested.single).queryParametersAll);
   }
   String? _lastAdjustCode;
   /// Accept a direct OS link or an Adjust wrapper. Never log the input URI.
@@ -333,6 +371,7 @@ class MpClient {
     if (_lastAdjustCode != code) {
       await restoreByHandoffCode(code);
       _lastAdjustCode = code;
+      _applyEntryAds(_adsFor(input));
     }
     return true;
   }
@@ -352,6 +391,10 @@ class MpClient {
           const {'http','file','javascript','data','intent'}.contains(uri.scheme) ||
           fields.containsKey('deep_link') || fields.containsKey('adj_deep_link') ||
           fields['appCode']?.length != 1 || fields['appCode']!.single != _context['appCode']) return null;
+      final ads = readAdjustAds(query, fields);
+      if (ads.isNotEmpty && !fields.containsKey('mp_handoff') && !uri.hasFragment) {
+        _applyEntryAds(ads);
+      }
       final codes = [...?fields['mp_handoff'],
         if (uri.fragment.startsWith('mp_handoff=')) uri.fragment.substring('mp_handoff='.length)];
       if (codes.length != 1 || !RegExp(r'^[A-Za-z0-9_-]{20,64}$').hasMatch(codes.single)) return null;
@@ -416,6 +459,7 @@ class MpClient {
     return _handoff('claim',{'claimId':p['claimId'],'handoffId':handoffId,'challenge':_handoffHash(p['verifier'] as String)},hasSession);
   }
   void _applyHandoff(JsonMap account){
+    tracker.setEntryAds({});
     final uid=account['userId'] as String;
     final attrs=account['acquisition'];
     tracker.setRuntimeContext(uid,{if(attrs is Map)...Map<String,dynamic>.from(attrs),'user_id':uid,'ab_snapshot':'{}','config_version':''});
@@ -538,4 +582,80 @@ class MpClient {
   }
   void close(){if(_closed)return;unawaited(stopAdjustLinks());tracker.cancelStartupIdentity();try { onSessionChanged?.call(); } catch (_) {}_closed=true;_epoch++;_sequence++;_token=null;tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});if(_ownsHttp)_http.close();}
   Future<JsonMap> post(String path, JsonMap body, {bool allowEmptyData=false, bool includeBody=true}) => _post(path, body, allowEmptyData:allowEmptyData, includeBody:includeBody);
+}
+
+class _AdjustRoutes with WidgetsBindingObserver {
+  _AdjustRoutes(this.config, this.target, Set<String> hosts) : trusted = Set.of(hosts);
+  final dynamic config;
+  final String target;
+  final Set<String> trusted;
+  final links = StreamController<String>();
+  void Function(String?)? previous;
+  late final void Function(String?) callback = (value) {
+    if(!links.isClosed) receive(value);
+    previous?.call(value);
+  };
+  void receive(String? raw) {
+    if (raw == null || raw.length > 8192 || links.isClosed) return;
+    final uri = Uri.tryParse(raw);
+    if (uri == null || uri.userInfo.isNotEmpty) return;
+    if (raw.split('?').first == target ||
+        (uri.scheme == 'https' && uri.port == 443 && trusted.contains(uri.host))) {
+      links.add(raw);
+    }
+  }
+  bool installed = false;
+  void attach() {
+    previous = config.deferredDeeplinkCallback as void Function(String?)?;
+    config.deferredDeeplinkCallback = callback;
+    installed = true;
+    WidgetsBinding.instance.addObserver(this);
+    receive(WidgetsBinding.instance.platformDispatcher.defaultRouteName);
+  }
+  @override
+  Future<bool> didPushRouteInformation(RouteInformation routeInformation) async {
+    receive(routeInformation.uri.toString());
+    return false;
+  }
+  @override
+  Future<bool> didPushRoute(String route) async {
+    receive(route);
+    return false;
+  }
+  void detach() {
+    if (installed) {
+      WidgetsBinding.instance.removeObserver(this);
+      if (identical(config.deferredDeeplinkCallback, callback)) {
+        config.deferredDeeplinkCallback = previous;
+      }
+    }
+    unawaited(links.close());
+  }
+}
+
+Map<String,String> readAdjustAds(Map<String,List<String>> outer, Map<String,List<String>> inner) {
+  const keys = {
+    'channel':['channel','utm_source','network','adj_network','source'],
+    'campaign':['campaign','utm_campaign','adj_campaign'],
+    'adgroup':['adgroup','adj_adgroup','adset','utm_term'],
+    'creative':['creative','adj_creative','utm_content'],
+    'campaign_id':['campaign_id','adj_campaign_id'],
+    'adgroup_id':['adgroup_id','adset_id'],
+    'creative_id':['creative_id','ad_id'],
+  };
+  for (final source in [outer,inner]) {
+    final result=<String,String>{};
+    for (final entry in keys.entries) {
+      for (final key in entry.value) {
+        final values=source[key];
+        if (values==null || values.length!=1) continue;
+        final v=values.single.trim();
+        if(v.isEmpty || v.length>200 || RegExp(r'[{}\x00-\x1f]|mp_handoff').hasMatch(v)) continue;
+        result[entry.key]=v;
+        break;
+      }
+    }
+    if(!{'','organic','direct'}.contains(result['channel']?.toLowerCase()??'')) return result;
+  }
+  return {};
 }
