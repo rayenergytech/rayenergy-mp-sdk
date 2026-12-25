@@ -1,21 +1,21 @@
 {
-  "version": "2.1.11",
-  "tag": "v2.1.11",
+  "version": "2.1.12",
+  "tag": "v2.1.12",
   "web": {
-    "url": "https://raw.githubusercontent.com/rayenergytech/rayenergy-mp-sdk/v2.1.11/npm/rayenergytech-mp-web-sdk-2.1.11.tgz",
-    "sha256": "59ec10f9d875990dd50489b0ff28cf02f8c3fc6147adddf06cdc550b52d93392"
+    "url": "https://raw.githubusercontent.com/rayenergytech/rayenergy-mp-sdk/v2.1.12/npm/rayenergytech-mp-web-sdk-2.1.12.tgz",
+    "sha256": "6f8617cd2426a94c3c19d0c1bb4aaaadd7507831253d4fc7f153b1f2ba768e1f"
   },
   "android": {
-    "repository": "https://raw.githubusercontent.com/rayenergytech/rayenergy-mp-sdk/v2.1.11/maven",
-    "coordinate": "com.rayenergytech:mp-tracker-android:2.1.11"
+    "repository": "https://raw.githubusercontent.com/rayenergytech/rayenergy-mp-sdk/v2.1.12/maven",
+    "coordinate": "com.rayenergytech:mp-tracker-android:2.1.12"
   },
   "ios": {
     "repository": "https://github.com/rayenergytech/rayenergy-mp-sdk.git",
-    "version": "2.1.11"
+    "version": "2.1.12"
   },
   "flutter": {
     "repository": "https://github.com/rayenergytech/rayenergy-mp-sdk.git",
     "path": "flutter/mp_tracker",
-    "ref": "v2.1.11"
+    "ref": "v2.1.12"
   }
 }

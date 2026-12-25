@@ -240,3 +240,16 @@ path 使用当前 API 域名下以 / 开头的可信路径，调用需要登录�
 先初始化项目自己的 Adjust SDK。确认允许监测及账号关联后，在创建 MpClient 时传入 `monitoringConsent: true`。默认关闭，不能用 SDK 已安装代替授权。登录后异步读取，身份晚到或网络失败时有限重试。没有有效身份时不阻塞登录、支付或发货。普通下单无需逐笔传 Adjust ID。
 
 仅 Flutter iOS 和 Android 自动读取。使用已安装 adjust_sdk 插件的 com.adjust.sdk/api 通道 getAdid 方法。若插件更改通道，改用 client.bindAdjustAdid(Adjust.getAdid)。手动调用 bindAdjustAdid 可替换自动读取。撤回时在退出登录前传入 null 解除绑定，后续初始化也应关闭 monitoringConsent。切换正式和沙盒环境时使用相应的客户端和登录会话。
+
+## 2.1.12 Adjust 链接承接（可选）
+
+**仅限可信渠道。** 游客承接码能恢复登录，有效期最长 72 小时。嵌套深链即使使用片段，编码后仍会经过 Adjust 服务。仅在允许该服务处理承接码时开启。请勿公开分享、记录完整链接或用作广告维度。未获授权时仅使用同源交接。上线前用测试账号检查直达、安装后打开及延迟回调是否完整保留片段。若跳转链丢失承接码，SDK 不能从 ADID 推导登录身份，仍走正常启动流程。
+
+### APP
+
+更新到 2.1.12 后，宿主保留 Adjust 初始化和已有回调。将系统冷启动、热启动和 Adjust 延迟回调的 URL 汇入同一入口，启动前注册并缓存早到的首条链接。下列 target 必须与 Web 完全一致。SDK 不拦截其他业务路由，不自行安装 Adjust。已有启动流程只使用 handleAdjustLink，不重复调用启动接口。使用 initializeWithAdjustLinks 时设置 autoGuestLogin=false，启动等待 2 秒，超时后保留监听。不要对付费账号自动确认切换。
+
+- Android 主线程调用 `client.initializeWithAdjustLinks("music://handoff", subscribe, onLink, onReady)`。subscribe 接收一个字符串回调，宿主将 Intent.data 和 Adjust 回调中的非空 Uri 转为字符串传入。也可直接调用 `client.handleAdjustLink(uri.toString(), "music://handoff", onLink)`。
+- iOS 主线程调用 `client.initializeWithAdjustLinks(target: "music://handoff", subscribe: subscribe, onLink: onLink, onReady: onReady)`。subscribe 接收 URL 回调，接入系统打开链接和 Adjust delegate。也可调用 `client.handleAdjustLink(url, target: "music://handoff", completion: onLink)`。
+- Flutter 调用 `await client.initializeWithAdjustLinks(links.stream, target: 'music://handoff')`，links 为 StreamController<String>，入口统一执行 `links.add(uri.toString())`。已有自动游客登录时仅调用 `await client.handleAdjustLink(uri.toString(), target: 'music://handoff')`。通过 onUserChanged 更新业务会话，onHandoffError 处理晚到错误。销毁时调用 close。
+- 原生宿主自行注销监听，避免跨账号或跨 APP 重用。直达 URI 或单层 deep_link / adj_deep_link 中需包含同一 appCode 和唯一 mp_handoff。来自不可信来源的 URL 不得直接转交。只解析承接数据，归因沿用中台下发的 acquisition。

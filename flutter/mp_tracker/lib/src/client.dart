@@ -277,6 +277,7 @@ class MpClient {
         timer.cancel();
         if(code!=null && code.isNotEmpty){
           await restoreByHandoffCode(code);
+          _lastAdjustCode=code;
         }else if(!timedOut){
           await initializeSession();
         }
@@ -297,6 +298,67 @@ class MpClient {
   void Function(String? previous,String current)? onUserChanged;
   Future<JsonMap>? _restoring;
   String? _restoringCode;
+  StreamSubscription<String>? _adjustLinks;
+  Future<void> initializeWithAdjustLinks(Stream<String> links, {required String target}) async {
+    if (_closed || _adjustLinks != null || autoGuestLogin || tracker.clientPlatform == 3) {
+      throw StateError('Native autoGuestLogin:false and a single link source required');
+    }
+    final first = Completer<String?>();
+    void report(Object error) {
+      lastHandoffError = error;
+      onHandoffError?.call(error);
+    }
+    _adjustLinks = links.listen((input) async {
+      try {
+        final code = _adjustCode(input, target);
+        if (code == null || code == _lastAdjustCode) return;
+        if (!first.isCompleted) {
+          first.complete(code);
+        } else {
+          await handleAdjustLink(input, target: target);
+        }
+      } catch (error) { report(error); }
+    }, onError: report);
+    await initializeWithHandoff(first.future);
+  }
+  Future<void> stopAdjustLinks() async {
+    await _adjustLinks?.cancel();
+    _adjustLinks = null;
+  }
+  String? _lastAdjustCode;
+  /// Accept a direct OS link or an Adjust wrapper. Never log the input URI.
+  Future<bool> handleAdjustLink(String input, {required String target}) async {
+    final code = _adjustCode(input, target);
+    if (code == null) return false;
+    if (_lastAdjustCode != code) {
+      await restoreByHandoffCode(code);
+      _lastAdjustCode = code;
+    }
+    return true;
+  }
+  String? _adjustCode(String input, String target) {
+    if (_closed || input.length > 8192) return null;
+    String code;
+    try {
+      final outer = Uri.parse(input);
+      final query = outer.queryParametersAll;
+      final links = [...?query['deep_link'], ...?query['adj_deep_link']];
+      if (links.length > 1 || (links.isNotEmpty &&
+          (outer.hasFragment || query.containsKey('mp_handoff')))) return null;
+      final raw = links.isEmpty ? input : links.single;
+      final uri = Uri.parse(raw);
+      final fields = uri.queryParametersAll;
+      if (raw.split('?').first != target || uri.host.isEmpty || uri.userInfo.isNotEmpty ||
+          const {'http','file','javascript','data','intent'}.contains(uri.scheme) ||
+          fields.containsKey('deep_link') || fields.containsKey('adj_deep_link') ||
+          fields['appCode']?.length != 1 || fields['appCode']!.single != _context['appCode']) return null;
+      final codes = [...?fields['mp_handoff'],
+        if (uri.fragment.startsWith('mp_handoff=')) uri.fragment.substring('mp_handoff='.length)];
+      if (codes.length != 1 || !RegExp(r'^[A-Za-z0-9_-]{20,64}$').hasMatch(codes.single)) return null;
+      code = codes.single;
+    } on FormatException { return null; }
+    return code;
+  }
   Future<JsonMap> restoreByHandoffCode(String code,{bool confirmPaidSwitch=false}){
     if(_restoring!=null){
       if(code==_restoringCode)return _restoring!;
@@ -474,6 +536,6 @@ class MpClient {
     tracker.setRuntimeContext(user['userId'] as String,{if(acquisition is Map)...Map<String,dynamic>.from(acquisition),'user_id':user['userId'],'ab_snapshot':jsonEncode(value['experiments']??{}),'config_version':value['configVersion']});
     return value;
   }
-  void close(){if(_closed)return;tracker.cancelStartupIdentity();try { onSessionChanged?.call(); } catch (_) {}_closed=true;_epoch++;_sequence++;_token=null;tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});if(_ownsHttp)_http.close();}
+  void close(){if(_closed)return;unawaited(stopAdjustLinks());tracker.cancelStartupIdentity();try { onSessionChanged?.call(); } catch (_) {}_closed=true;_epoch++;_sequence++;_token=null;tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});if(_ownsHttp)_http.close();}
   Future<JsonMap> post(String path, JsonMap body, {bool allowEmptyData=false, bool includeBody=true}) => _post(path, body, allowEmptyData:allowEmptyData, includeBody:includeBody);
 }

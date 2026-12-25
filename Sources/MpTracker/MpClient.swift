@@ -287,6 +287,51 @@ public final class MpClient {
         }
     }
 
+    /// Register before Adjust initialization. The host keeps its original delegate.
+    public func initializeWithAdjustLinks(target: String, subscribe: (@escaping (URL) -> Void) -> Void,
+                                          onLink: @escaping (Result<[String:Any],Error>) -> Void,
+                                          onReady: @escaping (Result<[String:Any],Error>) -> Void) {
+        initializeWithHandoff(completion: onReady)
+        subscribe { [weak self] url in
+            _ = self?.handleAdjustLink(url, target: target, completion: onLink)
+        }
+    }
+
+    private var lastAdjustCode: String?
+    /// Forward Universal Links, URL schemes and Adjust deferred callbacks here.
+    @discardableResult
+    public func handleAdjustLink(_ input: URL, target: String,
+                                 completion: @escaping (Result<[String:Any],Error>) -> Void) -> Bool {
+        guard input.absoluteString.utf8.count <= 8192,
+              let outer = URLComponents(url: input, resolvingAgainstBaseURL: false) else { return false }
+        let items = outer.queryItems ?? []
+        let links = items.filter { ["deep_link","adj_deep_link"].contains($0.name) }
+        guard links.count <= 1, links.isEmpty || (outer.fragment == nil && links[0].value != nil &&
+            !items.contains(where: { $0.name == "mp_handoff" })) else { return false }
+        let raw = links.first?.value ?? input.absoluteString
+        guard raw.components(separatedBy:"?").first == target,
+              let uri = URLComponents(string:raw), let scheme = uri.scheme, uri.host != nil, uri.user == nil,
+              !["http","file","javascript","data","intent"].contains(scheme.lowercased()),
+              let fields = uri.queryItems, !fields.contains(where: { ["deep_link","adj_deep_link"].contains($0.name) }),
+              fields.filter({ $0.name == "appCode" }).count == 1,
+              let app = baseContext["appCode"] as? String,
+              fields.first(where: { $0.name == "appCode" })?.value == app else { return false }
+        var codes = fields.filter { $0.name == "mp_handoff" }.map { $0.value ?? "" }
+        if let fragment = uri.percentEncodedFragment, fragment.hasPrefix("mp_handoff=") {
+            codes.append(String(fragment.dropFirst("mp_handoff=".count)))
+        }
+        guard codes.count == 1, let code = codes.first,
+              code.range(of:"^[A-Za-z0-9_-]{20,64}$", options:.regularExpression) != nil else { return false }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.lastAdjustCode != code else { return }
+            self.restoreByHandoffCode(code) { result in
+                if case .success = result { self.lastAdjustCode = code }
+                completion(result)
+            }
+        }
+        return true
+    }
+
     public func restoreByHandoffCode(_ code: String, confirmPaidSwitch: Bool = false,
                                      completion: @escaping (Result<[String:Any],Error>) -> Void) {
         precondition(Thread.isMainThread)
