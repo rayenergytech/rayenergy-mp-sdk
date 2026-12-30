@@ -271,3 +271,15 @@ path 使用当前 API 域名下以 / 开头的可信路径，调用需要登录�
 链接必须携带匹配的 appCode。没有承接码时仍可采集非自然渠道和广告信息，正常登录。有效码调用现有承接接口，保留付费账号切换确认。启动等待约 2 秒，超时后继续监听。服务端已有非自然归因优先，链接广告作为后续事件的补充，不直接改写历史用户属性。业务在 onUserChanged 中丢弃旧账号缓存、重新请求会员和权益。收到普通会话变更时勿直接判定为恢复成功。
 
 验证时分别检查冷启动、前台打开、延迟安装、跨 APP 拒绝、重复回调和原有回调。iOS 编译及商店安装链路须在对应环境验证。
+
+## 2.1.15 Flutter 原生端自动获取 Adjust 归因和承接码
+
+Android、iOS 宿主照常集成并初始化 Adjust 5，保留自己的路由和业务回调。创建 `MpClient` 后默认读取可用的 `getAttribution`、`getLastDeeplink` 和 Flutter 冷启动、热启动路由。等待 Adjust 返回期间无需阻塞登录和下单。Flutter Web 保持原有方式。
+
+- **广告归因** 沿用 `monitoringConsent`，默认开启。未获得所需授权时传入 `false`，运行中停止采集时调用 `client.bindAdjustAdid(null)`。启动、登录和回到前台后会复查迟到的数据。用户登录后通过 `/api/v1/client/accounts/attribution` 自动补充缺失维度。已确认的非自然来源优先。服务端需支持新增字段，旧版本同步失败不影响登录。
+- **字段** 采集渠道、campaign、adgroup、creative 及可用的 ID。事件属性可附带 `tracker_token`、`tracker_name`、`click_label`、`cost_type`、`cost_amount`、`cost_currency`。仅记录 Adjust 实际返回的成本，金额为原币种十进制字符串。缺失字段不推断，不转发原始回调和完整链接。
+- **标准承接链接** 使用自定义 `music://handoff?appCode=<当前APP标识>#mp_handoff=<承接码>`，将 music 换成业务自己的 Scheme。也支持查询参数中的 `mp_handoff`，以及 `app.adjust.com`、单层子域 `*.go.link` 和 `*.adj.st` 通过 `deep_link` 或 `adj_deep_link` 包装的单层目标。未配置目标时必须有匹配的 `appCode`。已配置 target 时允许省略 `appCode`，显式不匹配、重复码、多个嵌套目标或不可信域名均拒绝。
+- **恢复登录** 默认启动优先消费初始路由，登录中收到码会等待登录完成，游客登录后仍可恢复。正式登录账号和需确认切换的付费游客不会自动被覆盖。使用 `onUserChanged` 更新业务缓存、会员和权益，使用 `onHandoffError` 处理异常。相同承接码在应用与设备范围内按摘要去重，退出后不会因同一缓存链接再次恢复。手动重试使用 `restoreByHandoffCode`。
+- **自定义路由** 如果路由插件只提供相对路径、延迟链接没有交给 Flutter 且 Adjust 未保留完整 URL，按上节使用 `initializeWithAdjust` 或 `initializeWithAdjustLinks`，保留 `autoGuestLogin:false`。已有手动接入仍可使用 `handleAdjustLink`。不要重复初始化。销毁时调用 `client.close()`。承接码是登录凭据，禁止将链接写入日志或事件。
+
+上线前用两个测试账号验证冷启动、热启动、安装后延迟回调、过期链接、重复链接及切换保护。回退到 2.1.14 将停用新版本的自动读取，已同步到服务端的数据保留。

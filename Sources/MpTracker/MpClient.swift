@@ -31,6 +31,9 @@ public final class MpClient {
     private let tracker: MpTracker
     private var token: String?
     private let handoffStore: MpSessionStore
+    private let lastLinkStore: MpSessionStore
+    weak var adjustRoutes: MpAdjustRoutes?
+    var hasConfiguredRoutes = false
     private let sessionStore: MpSessionStore
     public private(set) var sessionStorageError: String?
     public var hasSession: Bool { token != nil }
@@ -77,36 +80,44 @@ public final class MpClient {
         var body: [String: Any] = ["appCode": appCode, "platform": 1, "versionCode": versionCode, "deviceId": DeviceInfo.shared.deviceId]
         if let channel = paymentChannel { body["paymentChannel"] = channel }
         tracker.entryAds = [:]
+        tracker.attributionOwner = attributionOwner
+        tracker.adjustAds = [:]
         tracker.setRuleContext(contextFields.filter { ["country", "language", "channel", "adGroup", "adCreative"].contains($0.key) }.mapValues { $0 as Any })
         baseContext = body
         var sessionScope = [self.apiBase, appCode, "1", DeviceInfo.shared.deviceId]
         if !DeviceInfo.shared.sessionScope.isEmpty { sessionScope.append(DeviceInfo.shared.sessionScope) }
         sessionStore = MpSessionStore(scope: sessionScope)
         handoffStore = MpSessionStore(scope: sessionScope + ["handoff"])
+        lastLinkStore = MpSessionStore(scope: sessionScope + ["consumedAdjustCode"])
         do { token = try sessionStore.read() } catch { token = nil; sessionStorageError = "Token cache unavailable" }
         tracker.runtimeFields = ["user_id": "", "ab_snapshot": "{}", "config_version": ""]
         if tracker.collectionEndpoint == self.apiBase {
             tracker.setCollectionTokenProvider { [weak self] in self?.token }
         } else { tracker.setCollectionTokenProvider(nil) }
         autoGuestEligible=token == nil && sessionStorageError == nil
+        tracker.refreshAttribution = { [weak self] in self?.readAttribution() }
         if monitoringConsent {
             adjustReader = Self.readAdjustAdid
+            readAttribution()
             if token != nil { syncAdjust() }
         }
         let startupEpoch=epoch,startupSequence=sequence
         if autoGuestLogin {DispatchQueue.main.async{[weak self] in
-            guard let self=self,self.epoch==startupEpoch,self.sequence==startupSequence,!self.autoStartupCancelled else{return}
+            guard let self=self,self.epoch==startupEpoch,self.sequence==startupSequence,!self.autoStartupCancelled,
+                  self.startupHandoff == nil, self.restoringCode == nil else{return}
             self.initializeSession{result in if case .failure(let error)=result{self.initializationError=error;self.onInitializationError?(error)}}
         }}
     }
     public func setSession(_ accessToken: String?) {
         precondition(Thread.isMainThread)
+        resetAttribution()
         if token != nil { tracker.entryAds = [:] }
         epoch += 1; sequence += 1; token = accessToken.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         if adjustReader != nil { syncAdjust() }
         do { try sessionStore.write(token); sessionStorageError = nil }
         catch { sessionStorageError = "Token cache unavailable"; try? sessionStore.write(nil) }
         tracker.runtimeFields = ["user_id": "", "ab_snapshot": "{}", "config_version": ""]
+        if token != nil { readAttribution() }
         onSessionChanged?()
     }
     public func clearLocalSession() { tracker.entryAds = [:]; tracker.cancelStartupIdentity(); setSession(nil) }
@@ -131,7 +142,103 @@ public final class MpClient {
     public func bindAdjustAdid(_ reader: AdjustReader?) {
         precondition(Thread.isMainThread)
         adjustReader = reader
+        if reader == nil { resetAttribution() }
+        else { readAttribution() }
         syncAdjust()
+    }
+    private let attributionOwner = UUID()
+    private var attributionGeneration = 0
+    private var attributionRead = 0
+    private var attributionRequest = 0
+    private var attributionUser: String?
+    private var attributionBusy = false
+    private var deliveredAttribution: [String:String]?
+    private var canReadAttribution: Bool {
+        adjustReader != nil && tracker.attributionOwner == attributionOwner
+    }
+    private func resetAttribution() {
+        attributionGeneration += 1
+        attributionRead += 1
+        attributionUser = nil
+        deliveredAttribution = nil
+        attributionBusy = false
+        if tracker.attributionOwner == attributionOwner { tracker.adjustAds = [:] }
+    }
+    private func acceptCachedLink(_ url: URL) {
+        guard canReadAttribution, !autoStartupCancelled, restoringCode == nil else { return }
+        if hasConfiguredRoutes {
+            adjustRoutes?.receive(url,cached:true)
+        } else if let app = baseContext["appCode"] as? String,
+                  let target = MpAdjustRoutes.automaticTarget(url,app:app) {
+            _ = receiveAdjustLink(url,target:target,cached:true) { [weak self] result in
+                if case .failure(let error) = result { self?.onInitializationError?(error) }
+            }
+        }
+    }
+    func readAttribution() {
+        guard canReadAttribution else { return }
+        attributionRead += 1
+        let read = attributionRead
+        for seconds in [0,3,15,60,300] {
+            DispatchQueue.main.asyncAfter(deadline:.now() + .seconds(seconds)) { [weak self] in
+                guard let self = self, self.canReadAttribution, self.attributionRead == read else { return }
+                self.attributionRequest += 1
+                let request = self.attributionRequest
+                MpAdjustAttribution.lastLink { [weak self] url in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self, self.attributionRead == read else { return }
+                        self.acceptCachedLink(url)
+                    }
+                }
+                MpAdjustAttribution.read { [weak self] fields, url in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self, self.attributionRead == read, self.attributionRequest == request else { return }
+                        if let url = url { self.acceptCachedLink(url) }
+                        self.acceptAttribution(fields)
+                    }
+                }
+                self.syncAttribution()
+            }
+        }
+    }
+    func acceptAttribution(_ fields: [String:String]) {
+        precondition(Thread.isMainThread)
+        guard canReadAttribution, !fields.isEmpty,
+              let merged = MpAdjustAttribution.merge(tracker.adjustAds, fields) else { return }
+        attributionRequest += 1
+        tracker.adjustAds = merged
+        syncAttribution()
+    }
+    private func syncAttribution() {
+        guard canReadAttribution, token != nil, !attributionBusy, restoringCode == nil else { return }
+        var body = tracker.adjustFields()
+        guard !body.isEmpty else { return }
+        let generation = attributionGeneration
+        let current = tracker.runtimeFields["user_id"] as? String ?? ""
+        let user = current.isEmpty ? (attributionUser ?? "") : current
+        if user.isEmpty {
+            attributionBusy = true
+            post("/api/v1/client/accounts/current", body:[:], authenticated:true, background:true) { [weak self] result in
+                guard let self = self, self.canReadAttribution, self.attributionGeneration == generation else { return }
+                self.attributionBusy = false
+                if case .success(let account) = result, let uid = account["userId"] as? String, !uid.isEmpty {
+                    self.attributionUser = uid
+                    self.syncAttribution()
+                }
+            }
+            return
+        }
+        body["userId"] = user
+        guard deliveredAttribution != body else { return }
+        attributionBusy = true
+        post(MpAdjustAttribution.path, body:body, authenticated:true, background:true) { [weak self] result in
+            guard let self = self, self.canReadAttribution, self.attributionGeneration == generation else { return }
+            self.attributionBusy = false
+            if case .success = result {
+                self.deliveredAttribution = body
+                self.syncAttribution()
+            }
+        }
     }
     private func syncAdjust() {
         adjustRun += 1
@@ -158,7 +265,7 @@ public final class MpClient {
             }
         }
     }
-    private func post(_ path: String, body: [String: Any], authenticated: Bool, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    private func post(_ path: String, body: [String: Any], authenticated: Bool, background: Bool = false, completion: @escaping (Result<[String: Any], Error>) -> Void) {
         precondition(Thread.isMainThread)
         let generation = epoch
         guard !authenticated || token != nil else { completion(.failure(failure("Login required"))); return }
@@ -168,7 +275,7 @@ public final class MpClient {
         request.httpMethod = "POST"; request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if authenticated, let credential = token { request.setValue("Bearer " + credential, forHTTPHeaderField: "Authorization") }
         var payload = body
-        if (path.hasPrefix("/api/v1/client/accounts/") && path != "/api/v1/client/accounts/recover-deleted") || path == "/api/v1/client/users/login/guest" {
+        if !background && ((path.hasPrefix("/api/v1/client/accounts/") && path != "/api/v1/client/accounts/recover-deleted") || path == "/api/v1/client/users/login/guest") {
             // The configured option, including its absence, takes precedence over caller proof fields.
             payload["guestRestoreMode"] = guestRestoreMode
         }
@@ -179,13 +286,13 @@ public final class MpClient {
                 guard generation == self.epoch else { completion(.failure(self.failure("Session changed; discarded response"))); return }
                 do {
                     if let error = error { throw error }
-                    if path != "/api/v1/client/commerce/monitoring/native", authenticated,let data=data,let object=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],object["code"] as? Int==40108 {
+                    if !background, path != "/api/v1/client/commerce/monitoring/native", authenticated,let data=data,let object=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],object["code"] as? Int==40108 {
                         self.recoverDeletedSession { result in completion(result.flatMap { .failure(AccountDeletedRecovery(configuration:$0)) }) };return
                     }
-                    if path != "/api/v1/client/commerce/monitoring/native", authenticated, let status = response as? HTTPURLResponse, status.statusCode == 401 { self.autoGuestEligible=false;self.clearLocalSession(); throw self.failure("Login expired") }
+                    if !background, path != "/api/v1/client/commerce/monitoring/native", authenticated, let status = response as? HTTPURLResponse, status.statusCode == 401 { self.autoGuestEligible=false;self.clearLocalSession(); throw self.failure("Login expired") }
                     guard let data = data, let status = response as? HTTPURLResponse,
                           let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw self.failure("Invalid response") }
-                    if path != "/api/v1/client/commerce/monitoring/native" && authenticated && (status.statusCode == 401 || object["code"] as? Int == 40101 || object["code"] as? Int == 40302) { self.autoGuestEligible=false;self.clearLocalSession() }
+                    if !background && path != "/api/v1/client/commerce/monitoring/native" && authenticated && (status.statusCode == 401 || object["code"] as? Int == 40101 || object["code"] as? Int == 40302) { self.autoGuestEligible=false;self.clearLocalSession() }
                     guard (200..<300).contains(status.statusCode), object["code"] as? Int == 0,
                           let value = object["data"] as? [String: Any] else { throw self.failure(object["message"] as? String ?? "Request failed") }
                     completion(.success(value))
@@ -227,7 +334,7 @@ public final class MpClient {
         }
     }
     private func handoff(_ action: String, fields: [String: Any] = [:], authenticated: Bool = false, completion: @escaping (Result<[String: Any], Error>) -> Void) {
-        post("/api/v1/client/handoff/" + action, body: accountBody(fields), authenticated: authenticated, completion: completion)
+        post("/api/v1/client/handoff/" + action, body: accountBody(fields), authenticated: authenticated, background: action == "claim", completion: completion)
     }
     public func getAppHandoffSource(completion: @escaping (Result<[String: Any], Error>) -> Void) { handoff("current", authenticated:true, completion:completion) }
     public func handoffConfig(completion: @escaping (Result<[String: Any], Error>) -> Void) { handoff("config", completion: completion) }
@@ -277,8 +384,8 @@ public final class MpClient {
 
     public func initializeWithHandoff(completion: @escaping (Result<[String:Any],Error>) -> Void) {
         precondition(Thread.isMainThread)
-        guard !autoGuestLogin, startupHandoff == nil, restoringCode == nil else {
-            completion(.failure(failure("Use autoGuestLogin:false and initialize once"))); return
+        guard startupHandoff == nil, restoringCode == nil else {
+            completion(.failure(failure("Initialize only once"))); return
         }
         if hasSession { initializeSession(completion:completion); return }
         startupHandoff = completion
@@ -293,35 +400,46 @@ public final class MpClient {
     public func initializeWithAdjustLinks(target: String, subscribe: (@escaping (URL) -> Void) -> Void,
                                           onLink: @escaping (Result<[String:Any],Error>) -> Void,
                                           onReady: @escaping (Result<[String:Any],Error>) -> Void) {
+        hasConfiguredRoutes = true
         initializeWithHandoff(completion: onReady)
         subscribe { [weak self] url in
             _ = self?.handleAdjustLink(url, target: target, completion: onLink)
         }
     }
 
-    private var lastAdjustCode: String?
+    private var lastAdjustDigest: String?
     /// Forward Universal Links, URL schemes and Adjust deferred callbacks here.
     @discardableResult
     public func handleAdjustLink(_ input: URL, target: String,
                                  completion: @escaping (Result<[String:Any],Error>) -> Void) -> Bool {
-        guard input.absoluteString.utf8.count <= 8192,
+        receiveAdjustLink(input, target:target, cached:false, completion:completion)
+    }
+    func receiveAdjustLink(_ input: URL, target: String, cached: Bool,
+                           completion: @escaping (Result<[String:Any],Error>) -> Void) -> Bool {
+        guard input.absoluteString.utf8.count <= 8192, input.user == nil, input.password == nil,
               let outer = URLComponents(url: input, resolvingAgainstBaseURL: false) else { return false }
         let items = outer.queryItems ?? []
         let links = items.filter { ["deep_link","adj_deep_link"].contains($0.name) }
         guard links.count <= 1, links.isEmpty || (outer.fragment == nil && links[0].value != nil &&
             !items.contains(where: { $0.name == "mp_handoff" })) else { return false }
         let raw = links.first?.value ?? input.absoluteString
-        guard raw.components(separatedBy:"?").first == target,
+        guard raw.prefix(while:{ $0 != "?" && $0 != "#" }) == target,
               let uri = URLComponents(string:raw), let scheme = uri.scheme, uri.host != nil, uri.user == nil,
-              !["http","file","javascript","data","intent"].contains(scheme.lowercased()),
-              let fields = uri.queryItems, !fields.contains(where: { ["deep_link","adj_deep_link"].contains($0.name) }),
-              fields.filter({ $0.name == "appCode" }).count == 1,
-              let app = baseContext["appCode"] as? String,
-              fields.first(where: { $0.name == "appCode" })?.value == app else { return false }
+              !["http","file","javascript","data","intent","content","about"].contains(scheme.lowercased()),
+              let app = baseContext["appCode"] as? String else { return false }
+        let fields = uri.queryItems ?? []
+        let apps = fields.filter { $0.name == "appCode" }
+        guard !fields.contains(where: { ["deep_link","adj_deep_link"].contains($0.name) }),
+              (apps.count == 1 && apps.first?.value == app) ||
+                (apps.isEmpty && hasConfiguredRoutes && adjustRoutes != nil) else { return false }
+        if !links.isEmpty {
+            let outside = items.filter { $0.name == "appCode" }
+            guard outside.isEmpty || (outside.count == 1 && outside.first?.value == app) else { return false }
+        }
         var codes = fields.filter { $0.name == "mp_handoff" }.map { $0.value ?? "" }
         if let fragment = uri.percentEncodedFragment, fragment.hasPrefix("mp_handoff=") {
             codes.append(String(fragment.dropFirst("mp_handoff=".count)))
-        }
+        } else if uri.fragment != nil { return false }
         let ads = MpAdjustRoutes.ads(items) ?? MpAdjustRoutes.ads(fields)
         if codes.isEmpty && uri.fragment == nil {
             if let ads = ads {
@@ -335,14 +453,28 @@ public final class MpClient {
         }
         guard codes.count == 1, let code = codes.first,
               code.range(of:"^[A-Za-z0-9_-]{20,64}$", options:.regularExpression) != nil else { return false }
+        let receivedEpoch = epoch
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.lastAdjustCode != code else { return }
+            guard let self = self, self.epoch == receivedEpoch, self.tracker.attributionOwner == self.attributionOwner,
+                  self.restoringCode == nil else { return }
+            let digest = self.handoffHash(code)
+            guard self.lastAdjustDigest != digest else { return }
+            let history: [String]
+            do { history = (try self.lastLinkStore.read() ?? "").components(separatedBy:",").filter { !$0.isEmpty } }
+            catch { return }
+            if cached {
+                guard self.canReadAttribution, !self.autoStartupCancelled, self.lastAdjustDigest == nil,
+                      !history.contains(digest) else { return }
+                guard self.lastCacheAttempt != digest else { return }
+                self.lastCacheAttempt = digest
+            }
             self.restoreByHandoffCode(code) { result in
                 if case .success = result {
-                    self.lastAdjustCode = code
+                    try? self.lastLinkStore.write(([digest] + Array(history.prefix(63))).joined(separator:","))
+                    self.lastAdjustDigest = digest
                     self.tracker.entryAds = [:]
                     if ["","organic","direct"].contains((self.context["channel"] as? String ?? "").lowercased()) {
-                        self.tracker.entryAds = ads ?? [:]
+                        self.tracker.entryAds = ads?.filter { !$0.value.contains(code) } ?? [:]
                     }
                 }
                 completion(result)
@@ -350,6 +482,7 @@ public final class MpClient {
         }
         return true
     }
+    private var lastCacheAttempt: String?
 
     public func restoreByHandoffCode(_ code: String, confirmPaidSwitch: Bool = false,
                                      completion: @escaping (Result<[String:Any],Error>) -> Void) {
@@ -366,12 +499,14 @@ public final class MpClient {
             let listeners = self.restoreCallbacks
             self.restoreCallbacks = []; self.restoringCode = nil
             listeners.forEach { $0(result) }
+            self.syncAttribution()
         }
         func start(){
             self.beginAppHandoff(code) { result in
                 do {
                     let claim = try result.get()
                     guard claim["delayedHandoff"] as? Bool == true else { throw self.failure("Server upgrade required") }
+                    if claim["currentAccountType"] as? String == "registered" { throw self.failure("Cannot switch a registered account") }
                     if claim["currentAccountType"] as? String == "same" {
                         self.cancelAppHandoff { cancelled in
                             switch cancelled {
@@ -408,6 +543,7 @@ public final class MpClient {
         }
         fields["user_id"] = account["userId"]
         tracker.runtimeFields = fields
+        readAttribution()
     }
     public func beginAppHandoff(_ handoffId: String, completion: @escaping (Result<[String: Any], Error>) -> Void) {
         do {
@@ -454,6 +590,7 @@ public final class MpClient {
                             p["newTokenHash"]=self.handoffHash(credential);p["newUserId"]=user;try self.saveHandoff(p)
                             // Persist before mutation; failure preserves the previous credentials.
                             try self.sessionStore.write(credential);self.token=credential;self.epoch += 1;self.sequence += 1;self.sessionStorageError=nil
+                            self.resetAttribution()
                             if self.adjustReader != nil { self.syncAdjust() }
                             self.tracker.runtimeFields=["user_id":"","ab_snapshot":"{}","config_version":""];self.onSessionChanged?()
                             self.getAccount {result in
@@ -570,6 +707,8 @@ public final class MpClient {
                 fields["ab_snapshot"] = String(data: ab, encoding: .utf8) ?? "{}"
                 fields["config_version"] = value["configVersion"] as? String ?? ""
                 self.tracker.runtimeFields = fields
+                self.readAttribution()
+                self.syncAttribution()
             }
             completion(result)
         }

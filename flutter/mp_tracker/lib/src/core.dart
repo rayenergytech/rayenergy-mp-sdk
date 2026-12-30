@@ -427,7 +427,7 @@ class TrackerCore {
     if (fraction.length > (unit == 'micros' ? 6 : ['ecpm','bid_cpm'].contains(unit) ? 9 : 12)) throw ArgumentError('广告金额换算后最多12位小数');
     final event = _copy(impression._event);
     event['event_id'] = newEventId();
-    event['params'] = {...impression._fields, 'ad_impression_time_ms': event['event_time'], 'ad_revenue_value': value, 'ad_revenue_unit': unit, 'ad_revenue_currency': currency, 'ad_revenue_precision': precision};
+    event['params'] = {...event['params'] as Map, ...impression._fields, 'ad_impression_time_ms': event['event_time'], 'ad_revenue_value': value, 'ad_revenue_unit': unit, 'ad_revenue_currency': currency, 'ad_revenue_precision': precision};
     return _locked(() async {
       if (_queue.length >= config.maxQueueSize) throw StateError('埋点缓存已满，未丢弃历史事件');
       await _save([..._queue, event]); _queue.add(event);
@@ -439,6 +439,19 @@ class TrackerCore {
     final now = clock();
     final environmentFields = environment();
     final context = _withChannel(_ruleContext.snapshot(eventFields: environmentFields));
+    final common = <String,Object?>{...entryAds,..._common,..._runtimeFields,
+      if (entryAds.containsKey('channel')) 'channel': context['channel'],
+      if (context['adGroup'] != null) 'adgroup': context['adGroup'],
+      if (context['adCreative'] != null) 'creative': context['adCreative']};
+    final properties = Map<String,Object?>.of(params);
+    // These keys are event properties across SDKs. Never duplicate them in
+    // common_fields or replace values explicitly supplied by the host.
+    for (final key in const ['tracker_token','tracker_name','click_label','cost_type','cost_amount','cost_currency']) {
+      if (_common.keys.any((k) => k.toLowerCase() == key)) continue;
+      final value = common.remove(key);
+      if (value is String && value.isNotEmpty &&
+          !properties.keys.any((k) => k.toLowerCase()==key)) properties[key] = value;
+    }
     final id = newEventId();
     if (_startupDeadline != null && now.isBefore(_startupDeadline!) && (_userId ?? '').isEmpty && ['app_install','app_launch','page_view'].contains(name)) _startupIds?.add(id);
     return _copy({
@@ -465,10 +478,8 @@ class TrackerCore {
       if (config.appVersionCode != null)
         'app_version_code': config.appVersionCode,
       'timezone_offset': now.timeZoneOffset.inMinutes,
-      'common_fields': {...entryAds,..._common,..._runtimeFields,
-        if (context['adGroup'] != null) 'adgroup': context['adGroup'],
-        if (context['adCreative'] != null) 'creative': context['adCreative']},
-      'params': params,
+      'common_fields': common,
+      'params': properties,
     });
   }
 

@@ -7,6 +7,9 @@ public final class MpTracker {
     public var isStarted = true
     func cancelStartupIdentity() {}
     var entryAds: [String:String] = [:]
+    var adjustAds: [String:String] = [:]
+    var attributionOwner = UUID()
+    var refreshAttribution: (() -> Void)?
     public var runtimeFields: [String: Any] = [:]
     public let collectionEndpoint = "https://mp-client.invalid"
     private var collectionTokenProvider: (() -> String?)?

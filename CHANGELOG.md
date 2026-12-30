@@ -1,5 +1,9 @@
 # SDK 更新记录
 
+## 2.1.15 (Adjust 归因结果自动同步)
+
+**重要：不兼容变更** Web 默认读取已初始化的 Adjust 归因和 Web UUID。四端默认识别可用的交接码，支持归因晚到时补齐。原有明确的拒绝设置仍生效，升级前检查应用授权和路由。登录后异步同步实际返回的渠道、系列、广告组、创意、跟踪链接、点击标签及成本，跳过冲突数据。保留原业务回调，不上传原始回调，不重写历史事件。先升级中台归因接口。回退可锁定 2.1.14，已写入的属性不回退。Windows 环境未验证 iOS 编译及真实商店安装回调。
+
 ## 2.1.14 (APP Adjust ADID)
 
 **重要：不兼容变更** 2.1.14 起 Android、iOS、Flutter 原生端 MpClient 的 monitoringConsent 默认从 false 改为 true。先初始化项目自己的 Adjust SDK。使用已有登录态或新登录后自动尝试读取 Adjust ADID 并同步。Web 不变。升级前检查应用隐私设置，未获所需许可或用户拒绝时显式传 false。运行中撤回时在退出前调用 bindAdjustAdid(null)，Swift 传 nil，后续初始化传 false。开关不会弹窗或取得用户授权。中台已有接口无需部署。验证登录后 monitoring/native 返回 registered=true，关闭时不自动读取或上传。回退到 2.1.13 仅恢复旧默认值，已同步数据不会自动撤回。iOS 编译及真机联调未在 Windows 验证。

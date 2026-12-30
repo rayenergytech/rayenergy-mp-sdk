@@ -52,6 +52,9 @@ public final class MpTracker: NSObject {
     private var startupIds: Set<String>? = []
     private var startupDeadline = ProcessInfo.processInfo.systemUptime + 60
     internal var entryAds: [String:String] = [:]
+    internal var adjustAds: [String:String] = [:]
+    internal var attributionOwner = UUID()
+    internal var refreshAttribution: (() -> Void)?
     internal var runtimeFields: [String: Any] = [:] {
         didSet {
             if let user = runtimeFields["user_id"] as? String, !user.isEmpty {
@@ -101,6 +104,7 @@ public final class MpTracker: NSObject {
         observers.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self = self, !self.isForeground else { return }
             self.isForeground = true
+            self.refreshAttribution?()
             self.track("app_launch")
         })
         observers.append(NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -125,6 +129,12 @@ public final class MpTracker: NSObject {
             else { event[eventKey] = context[key] }
         }
         for (key,value) in entryAds where fields[key] == nil { fields[key] = value }
+        var enriched = params
+        for (key,value) in adjustFields() where key != "channel" && params[key] == nil && fields[key] == nil {
+            if MpAdjustAttribution.parameters.contains(key) { enriched[key] = value }
+            else { fields[key] = value }
+        }
+        event["params"] = enriched
         event["common_fields"] = fields
         if ProcessInfo.processInfo.systemUptime < startupDeadline, (runtimeFields["user_id"] as? String ?? "").isEmpty, ["app_install", "app_launch", "page_view"].contains(eventName), let id = event["event_id"] as? String { startupIds?.insert(id) }
         store.add(event)
@@ -187,6 +197,7 @@ public final class MpTracker: NSObject {
         if let channel = runtimeFields["channel"] as? String, !["","organic","direct"].contains(channel.lowercased()) {
             fields["channel"] = channel
         } else if let channel = entryAds["channel"] { fields["channel"] = channel }
+        else if !MpAdjustAttribution.paid(fields["channel"]), let channel = adjustAds["channel"] { fields["channel"] = channel }
         return fields
     }
 

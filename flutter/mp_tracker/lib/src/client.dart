@@ -9,6 +9,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'core.dart';
 import 'flutter_tracker.dart';
 
+part 'adjust_attribution.dart';
+
 /// A decoded API response that did not complete the requested operation.
 class MpApiException extends StateError {
   MpApiException(super.message, {required this.statusCode, this.code});
@@ -60,8 +62,15 @@ class MpClient {
     tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});
     tracker.setCollectionTokenProvider(tracker.collectionEndpoint == _base ? () => _closed ? null : _token : null);
     _ready=_restore();
+    if (tracker.clientPlatform != 3 && autoGuestLogin) {
+      _defaultRoutes = _DefaultAdjustRoutes(_acceptSystemLink);
+      WidgetsBinding.instance.addObserver(_defaultRoutes!);
+      // Reserve the direct cold-start URL before optional cached Adjust callbacks can run.
+      _launchRoute = _acceptSystemLink(WidgetsBinding.instance.platformDispatcher.defaultRouteName);
+    }
     if (monitoringConsent && tracker.clientPlatform != 3) {
       bindAdjustAdid(() => const MethodChannel('com.adjust.sdk/api').invokeMethod<String>('getAdid'));
+      _attribution = _NativeAttribution(this)..start();
     }
     final startupEpoch=_epoch,startupSequence=_sequence;
     _startupReady=Future<void>(()async{
@@ -69,6 +78,12 @@ class MpClient {
       if(!autoGuestLogin||_closed||_autoStartupCancelled)return;
       if(_guestLogin!=null){await _guestLogin;return;}
       if(startupEpoch!=_epoch||startupSequence!=_sequence)return;
+      await _launchRoute;
+      await _claimInFlight?.future;
+      if (_restoring != null) {
+        try { await _restoring; } catch (_) { /* The caller receives the handoff error. */ }
+      }
+      if (_closed || _autoStartupCancelled || _epoch != startupEpoch || _sequence != startupSequence) return;
       await initializeSession();
     });
     _startupReady.then<void>((_) {},onError:(Object error,StackTrace stack){initializationError=error;try{onInitializationError?.call(error);}catch(_){}});
@@ -88,6 +103,13 @@ class MpClient {
   final bool _ownsHttp;
   final JsonMap _baseContext;
   JsonMap get _context => {..._baseContext, ...tracker.ruleContext};
+  _NativeAttribution? _attribution;
+  Map<String,String> _linkAds = const {};
+  void _clearEntryAds() {
+    _linkAds = const {};
+    _attribution?.reset();
+    tracker.setEntryAds({});
+  }
   final MpSessionStorage _sessionStorage;
   late final String _sessionKey;
   late final Future<void> _ready;
@@ -139,7 +161,12 @@ class MpClient {
   bool _closed=false;
   Future<void> setSession(String? token) {
     if(_closed)throw StateError('Client closed');
-    if(_token!=null) tracker.setEntryAds({});
+    if(_token!=null) _clearEntryAds();
+    if (token != null && token.trim().isNotEmpty) {
+      _linksPaused = false;
+    } else if (_token != null) {
+      _linksPaused = true;
+    }
     _epoch++;_sequence++;_token=token==null||token.trim().isEmpty?null:token;
     if (_adjustReader != null) _syncAdjust();
     try { onSessionChanged?.call(); } catch (_) {}
@@ -155,7 +182,7 @@ class MpClient {
     });
     return _writes;
   }
-  Future<void> clearLocalSession(){tracker.setEntryAds({});tracker.cancelStartupIdentity();return setSession(null);}
+  Future<void> clearLocalSession(){_linksPaused=true;_clearEntryAds();tracker.cancelStartupIdentity();return setSession(null);}
   Future<JsonMap> _post(String path, JsonMap body, {bool authenticated=true, bool allowEmptyData=false, bool includeBody=true}) async {
     if(_closed)throw StateError('Client closed');
     if(!['production','sandbox'].contains(paymentEnvironment))throw ArgumentError('Invalid paymentEnvironment');
@@ -166,7 +193,8 @@ class MpClient {
     if(authenticated && credential==null)throw StateError('Login required');
     final response=await tracker.measureOperation(path.endsWith('/runtime/config')?'client.runtime_config':path.endsWith('/login/guest')?'client.guest_login':'client.request', () => _http.post(Uri.parse('$_base$path'),headers:{if(includeBody)'Content-Type':'application/json','X-Payment-Environment':paymentEnvironment,if(authenticated)'Authorization':'Bearer $credential',if(authenticated&&tracker.recoveryId!=null)'X-Guest-Recovery-Id':tracker.recoveryId!},body:includeBody?jsonEncode(body):null).timeout(const Duration(seconds:15)));
     if(generation!=_epoch)throw StateError('Session changed; discarded response');
-    final manageSession=authenticated && path!='/api/v1/client/commerce/monitoring/native';
+    // A claim can report an expired source link without invalidating this device's login.
+    final manageSession=authenticated && path!='/api/v1/client/commerce/monitoring/native' && path!='/api/v1/client/accounts/attribution' && path!='/api/v1/client/handoff/claim';
     final Object? decoded;
     try{decoded=jsonDecode(response.body);}catch(_){if(manageSession&&response.statusCode==401){_autoGuestEligible=false;await clearLocalSession();}rethrow;}
     final statusCode = response.statusCode;
@@ -280,7 +308,6 @@ class MpClient {
         timer.cancel();
         if(code!=null && code.isNotEmpty){
           await restoreByHandoffCode(code);
-          _lastAdjustCode=code;
           onRestored?.call();
         }else if(!timedOut){
           await initializeSession();
@@ -303,12 +330,19 @@ class MpClient {
   Future<JsonMap>? _restoring;
   String? _restoringCode;
   _AdjustRoutes? _routes;
+  _DefaultAdjustRoutes? _defaultRoutes;
+  Future<void>? _launchRoute;
+  Completer<void>? _claimInFlight;
+  String? _adjustTarget, _activeLink;
+  bool _linksStopped = false, _linksPaused = false, _linkAccepted = false;
+  Completer<String?>? _firstAdjust;
+  Map<String,String> _firstAds = const {};
   /// Attach before Adjust.initSdk. Existing callbacks and normal routing are preserved.
   Future<void> initializeWithAdjust(Object config, {required String target,
       Set<String> trustedHosts = const {}}) async {
     if (_closed || _adjustLinks != null || _routes != null || autoGuestLogin ||
         tracker.clientPlatform == 3) throw StateError('Native manual startup required');
-    final routes = _AdjustRoutes(config, target, trustedHosts);
+    final routes = _AdjustRoutes(config, target, trustedHosts, _attribution?.receive);
     _routes = routes;
     try {
       routes.attach();
@@ -323,29 +357,22 @@ class MpClient {
     if (_closed || _adjustLinks != null || autoGuestLogin || tracker.clientPlatform == 3) {
       throw StateError('Native autoGuestLogin:false and a single link source required');
     }
-    final first = Completer<String?>();
-    String? firstInput;
-    void report(Object error) {
-      lastHandoffError = error;
-      onHandoffError?.call(error);
-    }
-    _adjustLinks = links.listen((input) async {
-      try {
-        final code = _adjustCode(input, target);
-        if (code == null || code == _lastAdjustCode) return;
-        if (!first.isCompleted) {
-          firstInput=input;
-          first.complete(code);
-        } else {
-          await handleAdjustLink(input, target: target);
-        }
-      } catch (error) { report(error); }
-    }, onError: report);
+    _linksStopped = false;
+    _adjustTarget = target;
+    final first = _firstAdjust = Completer<String?>();
+    _adjustLinks = links.listen(_acceptSystemLink, onError: _reportLinkError);
     await initializeWithHandoff(first.future, onRestored: () {
-      if(firstInput!=null) _applyEntryAds(_adsFor(firstInput!));
+      _applyEntryAds(_firstAds);
+      _firstAds = const {};
     });
   }
   Future<void> stopAdjustLinks() async {
+    _linksStopped = true;
+    _firstAdjust = null;
+    _adjustTarget = null;
+    _firstAds = const {};
+    if (_defaultRoutes != null) WidgetsBinding.instance.removeObserver(_defaultRoutes!);
+    _defaultRoutes = null;
     _routes?.detach();
     _routes = null;
     await _adjustLinks?.cancel();
@@ -354,53 +381,114 @@ class MpClient {
   void _applyEntryAds(Map<String,String> ads) {
     if(_closed || ads.isEmpty) return;
     final old = (_context['channel'] ?? 'organic').toString().toLowerCase();
-    if (!{'','organic','direct'}.contains(old)) return;
-
+    if (!{'','organic','direct'}.contains(old) && _attribution?.channel != old) return;
+    _linkAds = ads;
     tracker.setEntryAds(ads);
+    _attribution?.publish();
   }
-  Map<String,String> _adsFor(String input) {
-    final outer=Uri.parse(input).queryParametersAll;
-    final nested=outer['deep_link']??outer['adj_deep_link'];
-    return readAdjustAds(outer,nested==null?outer:Uri.parse(nested.single).queryParametersAll);
+  void _reportLinkError(Object error) {
+    if (_closed) return;
+    lastHandoffError = error;
+    try { onHandoffError?.call(error); } catch (_) {}
   }
-  String? _lastAdjustCode;
-  /// Accept a direct OS link or an Adjust wrapper. Never log the input URI.
-  Future<bool> handleAdjustLink(String input, {required String target}) async {
-    final code = _adjustCode(input, target);
-    if (code == null) return false;
-    if (_lastAdjustCode != code) {
-      await restoreByHandoffCode(code);
-      _lastAdjustCode = code;
-      _applyEntryAds(_adsFor(input));
-    }
-    return true;
+
+  /// Called by both Adjust readers and the Flutter lifecycle. A full link is never persisted.
+  Future<void> _acceptAdjustLink(String raw) async {
+    if (_linkAccepted || _activeLink != null) return;
+    await _acceptSystemLink(raw);
   }
-  String? _adjustCode(String input, String target) {
-    if (_closed || input.length > 8192) return null;
-    String code;
+
+  Future<void> _acceptSystemLink(String raw) async {
+    if (_closed || _linksPaused || _linksStopped || tracker.clientPlatform == 3) return;
+    if (!autoGuestLogin && _adjustTarget == null && !hasSession) return;
     try {
-      final outer = Uri.parse(input);
+      await _consumeAdjustLink(raw, _adjustTarget, automatic: true);
+    } catch (error) {
+      _reportLinkError(error);
+    }
+  }
+
+  /// Accept a direct OS link or an Adjust wrapper. Never log the input URI.
+  Future<bool> handleAdjustLink(String input, {required String target}) =>
+      _consumeAdjustLink(input, target, automatic: false);
+
+  Future<bool> _consumeAdjustLink(String input, String? target, {required bool automatic}) async {
+    if (_closed || tracker.clientPlatform == 3 || (_adjustTarget != null && target != _adjustTarget)) return false;
+    final link = _parseAdjustLink(input, target);
+    if (link == null) return false;
+    final code = link.code;
+    if (code == null) {
+      if (_restoring == null && _activeLink == null) _applyEntryAds(link.ads);
+      return false;
+    }
+    final digest = _handoffHash('$_sessionKey:$code');
+    if (_activeLink != null || _restoring != null) return digest == _activeLink || code == _restoringCode;
+    final generation = _epoch;
+    _activeLink = digest;
+    final claim = _claimInFlight = Completer<void>();
+    try {
+      final key = '$_sessionKey:adjust_links';
+      final saved = (await _sessionStorage.read(key) ?? '').split(',').where((v) => v.isNotEmpty);
+      if (saved.contains(digest)) return true;
+      if (_closed || (automatic && (_linksStopped || _linksPaused))) return false;
+      await _sessionStorage.write(key, [digest, ...saved.take(63)].join(','));
+      if (_closed || (automatic && (_linksStopped || _linksPaused)) ||
+          (_epoch != generation && _guestLogin == null && _initialization == null)) return false;
+      _linkAccepted = true;
+      final first = _firstAdjust;
+      if (automatic && first != null && !first.isCompleted) {
+        _firstAdjust = null;
+        _firstAds = link.ads;
+        first.complete(code);
+      } else {
+        await restoreByHandoffCode(code);
+        _applyEntryAds(link.ads);
+      }
+      return true;
+    } finally {
+      _activeLink = null;
+      _claimInFlight = null;
+      claim.complete();
+    }
+  }
+
+  ({String? code, Map<String,String> ads})? _parseAdjustLink(String input, String? target) {
+    if (input.isEmpty || input.length > 8192) return null;
+    try {
+      String unpack(String raw) => raw.contains('://') ? raw : Uri.decodeComponent(raw);
+      bool matchesApp(Map<String,List<String>> params) => !params.containsKey('appCode') ||
+          params['appCode']!.length == 1 && params['appCode']!.single == _baseContext['appCode'];
+      final outer = Uri.parse(unpack(input));
       final query = outer.queryParametersAll;
       final links = [...?query['deep_link'], ...?query['adj_deep_link']];
-      if (links.length > 1 || (links.isNotEmpty &&
-          (outer.hasFragment || query.containsKey('mp_handoff')))) return null;
-      final raw = links.isEmpty ? input : links.single;
+      if (outer.userInfo.isNotEmpty || !matchesApp(query) || links.length > 1) return null;
+      if (links.isNotEmpty) {
+        final trusted = _routes?.trusted.contains(outer.host) ??
+            RegExp(r'^(app\.adjust\.com|[a-z0-9-]+\.(go\.link|adj\.st))$').hasMatch(outer.host);
+        if (outer.scheme != 'https' || outer.port != 443 || !trusted ||
+            outer.hasFragment || query.containsKey('mp_handoff')) return null;
+      }
+      final raw = unpack(links.isEmpty ? input : links.single);
       final uri = Uri.parse(raw);
       final fields = uri.queryParametersAll;
-      if (raw.split('?').first != target || uri.host.isEmpty || uri.userInfo.isNotEmpty ||
-          const {'http','file','javascript','data','intent'}.contains(uri.scheme) ||
-          fields.containsKey('deep_link') || fields.containsKey('adj_deep_link') ||
-          fields['appCode']?.length != 1 || fields['appCode']!.single != _context['appCode']) return null;
-      final ads = readAdjustAds(query, fields);
-      if (ads.isNotEmpty && !fields.containsKey('mp_handoff') && !uri.hasFragment) {
-        _applyEntryAds(ads);
+      if (uri.host.isEmpty || uri.userInfo.isNotEmpty || !uri.hasScheme || !matchesApp(fields) ||
+          const {'http','file','javascript','data','intent','content','about'}.contains(uri.scheme) ||
+          fields.containsKey('deep_link') || fields.containsKey('adj_deep_link')) return null;
+      if (target == null) {
+        final path = raw.split('#').first.split('?').first;
+        if (uri.scheme == 'https' || uri.authority != 'handoff' ||
+            !{'${uri.scheme}://handoff','${uri.scheme}://handoff/'}.contains(path) || !fields.containsKey('appCode')) return null;
+      } else if (raw.split('#').first.split('?').first != target) {
+        return null;
       }
+      if (uri.hasFragment && !uri.fragment.startsWith('mp_handoff=')) return null;
       final codes = [...?fields['mp_handoff'],
         if (uri.fragment.startsWith('mp_handoff=')) uri.fragment.substring('mp_handoff='.length)];
-      if (codes.length != 1 || !RegExp(r'^[A-Za-z0-9_-]{20,64}$').hasMatch(codes.single)) return null;
-      code = codes.single;
-    } on FormatException { return null; }
-    return code;
+      if (codes.length > 1 || codes.isNotEmpty && !RegExp(r'^[A-Za-z0-9_-]{20,64}$').hasMatch(codes.single)) return null;
+      final ads = Map<String,String>.of(readAdjustAds(query, fields));
+      if (codes.isNotEmpty) ads.removeWhere((_, value) => value.contains(codes.single));
+      return (code: codes.isEmpty ? null : codes.single, ads: ads);
+    } on FormatException { return null; } on ArgumentError { return null; }
   }
   Future<JsonMap> restoreByHandoffCode(String code,{bool confirmPaidSwitch=false}){
     if(_restoring!=null){
@@ -411,11 +499,12 @@ class MpClient {
     _restoringCode=code;
     return _restoring=_restoreCode(code,confirmPaidSwitch).whenComplete((){
       _restoring=null;_restoringCode=null;
+      _attribution?.publish();
     });
   }
   Future<JsonMap> _restoreCode(String code,bool confirm) async {
     if(!RegExp(r'^[A-Za-z0-9_-]{20,64}$').hasMatch(code))throw ArgumentError('Invalid handoff code');
-    await ready;
+    await _ready;
     final starting=_initialization;
     if(starting!=null)await starting;
     final guest=_guestLogin;
@@ -426,6 +515,10 @@ class MpClient {
     if(claim['currentAccountType']=='same'){
       await cancelAppHandoff();
       return getAccount();
+    }
+    if (claim['currentAccountType'] != null && claim['currentAccountType'] != (hasSession ? 'guest' : 'none')) {
+      await cancelAppHandoff();
+      throw StateError('Account switch unavailable');
     }
     if(!['approved','delivered','acknowledged','recovery_expired'].contains(claim['status'])){
       throw StateError('Handoff unavailable');
@@ -451,18 +544,25 @@ class MpClient {
     await _ready;await _writes;
     final generation=_epoch;
     var p=await _pendingHandoff();
+    final created = p == null;
     if(p==null){final raw=_handoffRandom(16);p={'claimId':'${raw.substring(0,8)}-${raw.substring(8,12)}-${raw.substring(12,16)}-${raw.substring(16,20)}-${raw.substring(20)}','handoffId':handoffId,'verifier':_handoffRandom(32),'oldTokenHash':_handoffHash(_token??'')};}
     if(generation!=_epoch)throw StateError('Session changed');
     if(p['handoffId']!=handoffId)throw StateError('Cancel existing handoff first');
     await _saveHandoff(p);
     if(generation!=_epoch||p['oldTokenHash']!=_handoffHash(_token??''))throw StateError('Session changed');
-    return _handoff('claim',{'claimId':p['claimId'],'handoffId':handoffId,'challenge':_handoffHash(p['verifier'] as String)},hasSession);
+    try {
+      return await _handoff('claim',{'claimId':p['claimId'],'handoffId':handoffId,'challenge':_handoffHash(p['verifier'] as String)},hasSession);
+    } catch (_) {
+      if (created && generation == _epoch && (await _pendingHandoff())?['claimId'] == p['claimId']) await _saveHandoff(null);
+      rethrow;
+    }
   }
   void _applyHandoff(JsonMap account){
-    tracker.setEntryAds({});
+    _clearEntryAds();
     final uid=account['userId'] as String;
     final attrs=account['acquisition'];
     tracker.setRuntimeContext(uid,{if(attrs is Map)...Map<String,dynamic>.from(attrs),'user_id':uid,'ab_snapshot':'{}','config_version':''});
+    _attribution?.identify(uid,attrs);
   }
   Future<JsonMap> appHandoffStatus() async {final p=await _pendingHandoff();if(p==null)throw StateError('No pending handoff');return _handoff('status',_handoffBody(p));}
   Future<void> cancelAppHandoff() async {final p=await _pendingHandoff();if(p==null)return;await _handoff('cancel',_handoffBody(p));await _saveHandoff(null);}
@@ -485,6 +585,7 @@ class MpClient {
     _writes=persist.then<void>((_) {},onError:(Object _,StackTrace __) {});
     await persist;
     if(generation!=_epoch)throw StateError('Session changed during persistence');
+    _clearEntryAds();
     _token=credential;_epoch++;_sequence++;sessionStorageError=null;
     if (_adjustReader != null) _syncAdjust();
     tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});try{onSessionChanged?.call();}catch(_){}
@@ -541,6 +642,11 @@ class MpClient {
   Future<String?> Function()? _adjustReader;
   int _adjustRun = 0;
   void bindAdjustAdid(Future<String?> Function()? reader) {
+    if (reader == null && _attribution != null) {
+      _attribution?.dispose();
+      _attribution = null;
+      tracker.setEntryAds(_linkAds);
+    }
     _adjustReader = reader;
     _syncAdjust();
   }
@@ -578,14 +684,35 @@ class MpClient {
     final account=user['account'];
     final acquisition=account is Map?account['acquisition']:null;
     tracker.setRuntimeContext(user['userId'] as String,{if(acquisition is Map)...Map<String,dynamic>.from(acquisition),'user_id':user['userId'],'ab_snapshot':jsonEncode(value['experiments']??{}),'config_version':value['configVersion']});
+    _attribution?.identify(user['userId'] as String,acquisition);
     return value;
   }
-  void close(){if(_closed)return;unawaited(stopAdjustLinks());tracker.cancelStartupIdentity();try { onSessionChanged?.call(); } catch (_) {}_closed=true;_epoch++;_sequence++;_token=null;tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});if(_ownsHttp)_http.close();}
+  void close(){if(_closed)return;_attribution?.dispose();_clearEntryAds();unawaited(stopAdjustLinks());tracker.cancelStartupIdentity();try { onSessionChanged?.call(); } catch (_) {}_closed=true;_epoch++;_sequence++;_token=null;tracker.setRuntimeContext(null,{'user_id':'','ab_snapshot':'{}','config_version':''});if(_ownsHttp)_http.close();}
   Future<JsonMap> post(String path, JsonMap body, {bool allowEmptyData=false, bool includeBody=true}) => _post(path, body, allowEmptyData:allowEmptyData, includeBody:includeBody);
 }
 
+class _DefaultAdjustRoutes with WidgetsBindingObserver {
+  _DefaultAdjustRoutes(this.receive);
+  final Future<void> Function(String) receive;
+  @override
+  Future<bool> didPushRouteInformation(RouteInformation routeInformation) async {
+    unawaited(receive(routeInformation.uri.toString()));
+    return false;
+  }
+  @override
+  Future<bool> didPushRoute(String route) async {
+    unawaited(receive(route));
+    return false;
+  }
+}
+
 class _AdjustRoutes with WidgetsBindingObserver {
-  _AdjustRoutes(this.config, this.target, Set<String> hosts) : trusted = Set.of(hosts);
+  _AdjustRoutes(this.config, this.target, Set<String> hosts, this.attribution) : trusted = Set.of(hosts);
+  void Function(Object?)? attribution;
+  dynamic previousAttribution;
+  late final void Function(Object?) attributionCallback = (value) {
+    try { attribution?.call(value); } finally { previousAttribution?.call(value); }
+  };
   final dynamic config;
   final String target;
   final Set<String> trusted;
@@ -599,7 +726,7 @@ class _AdjustRoutes with WidgetsBindingObserver {
     if (raw == null || raw.length > 8192 || links.isClosed) return;
     final uri = Uri.tryParse(raw);
     if (uri == null || uri.userInfo.isNotEmpty) return;
-    if (raw.split('?').first == target ||
+    if (raw.split('#').first.split('?').first == target ||
         (uri.scheme == 'https' && uri.port == 443 && trusted.contains(uri.host))) {
       links.add(raw);
     }
@@ -609,6 +736,15 @@ class _AdjustRoutes with WidgetsBindingObserver {
     previous = config.deferredDeeplinkCallback as void Function(String?)?;
     config.deferredDeeplinkCallback = callback;
     installed = true;
+    if (attribution != null) {
+      try {
+        previousAttribution = config.attributionCallback;
+        config.attributionCallback = attributionCallback;
+      } on NoSuchMethodError {
+        // Older wrappers only expose the deferred deeplink hook.
+        attribution = null;
+      }
+    }
     WidgetsBinding.instance.addObserver(this);
     receive(WidgetsBinding.instance.platformDispatcher.defaultRouteName);
   }
@@ -625,6 +761,12 @@ class _AdjustRoutes with WidgetsBindingObserver {
   void detach() {
     if (installed) {
       WidgetsBinding.instance.removeObserver(this);
+      if (attribution != null) {
+        attribution = null;
+        if (identical(config.attributionCallback, attributionCallback)) {
+          config.attributionCallback = previousAttribution;
+        }
+      }
       if (identical(config.deferredDeeplinkCallback, callback)) {
         config.deferredDeeplinkCallback = previous;
       }
@@ -650,12 +792,14 @@ Map<String,String> readAdjustAds(Map<String,List<String>> outer, Map<String,List
         final values=source[key];
         if (values==null || values.length!=1) continue;
         final v=values.single.trim();
-        if(v.isEmpty || v.length>200 || RegExp(r'[{}\x00-\x1f]|mp_handoff').hasMatch(v)) continue;
+        if(v.isEmpty || v.length>(entry.key=='channel' ? 64 : 200) ||
+            RegExp(r'[{}\x00-\x1f]|mp_handoff|handoffid|access_token|purchasetoken|deep_link|://|%3a%2f%2f|^__.*__$',
+                caseSensitive:false).hasMatch(v)) continue;
         result[entry.key]=v;
         break;
       }
     }
-    if(!{'','organic','direct'}.contains(result['channel']?.toLowerCase()??'')) return result;
+    if(_paidChannel(result['channel'])) return result;
   }
   return {};
 }

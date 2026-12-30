@@ -33,6 +33,39 @@ final class MpClientGuestRestoreTests {
     private let mode = "same_user_restricted"
     private var client: MpClient!
     private var appCode: String!
+    func testAdjustHandoffLink() throws {
+        client = makeClient(optedIn:false)
+        client.setSession("temporary")
+        let code = String(repeating:"b",count:43)
+        let target = "music://handoff"
+        let inner = target + "?appCode=" + appCode + "#mp_handoff=" + code
+        var outer = URLComponents(string:"https://app.adjust.com/example")!
+        outer.queryItems = [URLQueryItem(name:"adj_deep_link",value:inner)]
+        let link = outer.url!
+        var claims = 0
+        ClientContractProtocol.handle = { request,body in
+            let path = request.url!.path
+            if path.hasSuffix("/claim") {
+                claims += 1
+                expectEqual(body["handoffId"] as? String,code)
+                expectEqual(request.value(forHTTPHeaderField:"Authorization"),"Bearer temporary")
+                return self.success(["delayedHandoff":true,"currentAccountType":"guest","status":"approved"])
+            }
+            if path.hasSuffix("/status") { return self.success(["status":"approved"]) }
+            if path.hasSuffix("/redeem") { return self.success(["accessToken":"new","userId":"web"]) }
+            if path.hasSuffix("/current") { return self.success(["userId":"web"]) }
+            if path.hasSuffix("/ack") { return self.success(["status":"acknowledged"]) }
+            preconditionFailure("Unexpected endpoint")
+        }
+        for bad in [inner.replacingOccurrences(of:appCode,with:"wrong"),inner.replacingOccurrences(of:"#",with:"&mp_handoff="+code+"#"),inner+"!"] {
+            expectTrue(!client.handleAdjustLink(URL(string:bad)!,target:target) { _ in preconditionFailure() })
+        }
+        _ = try awaitResult { done in
+            expectTrue(client.handleAdjustLink(link,target:target,completion:done))
+            expectTrue(client.handleAdjustLink(link,target:target) { _ in preconditionFailure() })
+        }.get()
+        expectEqual(claims,1)
+    }
     func testLateHandoffUsesApprovedClaimAndPreservesAttribution() throws {
         client=makeClient(optedIn:false)
         client.setSession("temporary")

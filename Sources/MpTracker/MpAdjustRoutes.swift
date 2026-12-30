@@ -45,6 +45,8 @@ public final class MpAdjustRoutes: NSObject {
         }
         self.config = config
         active = true
+        client.adjustRoutes = self
+        client.hasConfiguredRoutes = true
         client.initializeWithHandoff(completion:ready)
     }
 
@@ -65,6 +67,27 @@ public final class MpAdjustRoutes: NSObject {
         return super.forwardingTarget(for:selector)
     }
 
+    @objc(adjustAttributionChanged:)
+    public func attributionChanged(_ value: NSObject?) {
+        let selector = NSSelectorFromString("adjustAttributionChanged:")
+        if let old = original, old.responds(to: selector), let imp = old.method(for:selector) {
+            typealias Handler = @convention(c) (AnyObject, Selector, NSObject?) -> Void
+            unsafeBitCast(imp, to: Handler.self)(old, selector, value)
+        }
+        if Thread.isMainThread {
+            if active {
+                client?.acceptAttribution(MpAdjustAttribution.parse(value))
+                if let url = MpAdjustAttribution.link(value) { receive(url,cached:true) }
+            }
+        } else {
+            // Re-read the current value under the current session on the main thread.
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.active else { return }
+                self.client?.readAttribution()
+            }
+        }
+    }
+
     @objc(adjustDeferredDeeplinkReceived:)
     public func deferred(_ url: URL?) -> Bool {
         if let url = url { DispatchQueue.main.async { [weak self] in self?.open(url) } }
@@ -75,11 +98,34 @@ public final class MpAdjustRoutes: NSObject {
         return unsafeBitCast(imp,to:Callback.self)(old,selector,url as NSURL?)
     }
 
-    public func open(_ url: URL) {
+    public func open(_ url: URL) { receive(url, cached:false) }
+
+    func receive(_ url: URL, cached: Bool) {
         guard active, url.user == nil, url.password == nil,
-              url.absoluteString.components(separatedBy:"?").first == target ||
+              url.absoluteString.prefix(while:{ $0 != "?" && $0 != "#" }) == target ||
               (url.scheme == "https" && (url.port ?? 443) == 443 && hosts.contains(url.host ?? "")) else { return }
-        _ = client?.handleAdjustLink(url,target:target,completion:onLink)
+        _ = client?.receiveAdjustLink(url,target:target,cached:cached,completion:onLink)
+    }
+
+    /// No route binding: recognize only the SDK handoff form, never an arbitrary URL on the device.
+    static func automaticTarget(_ url: URL, app: String) -> String? {
+        guard url.absoluteString.utf8.count <= 8192, url.user == nil, url.password == nil,
+              let outer = URLComponents(url:url,resolvingAgainstBaseURL:false) else { return nil }
+        let nested = (outer.queryItems ?? []).filter { ["deep_link","adj_deep_link"].contains($0.name) }
+        var inner = outer
+        if !nested.isEmpty {
+            guard nested.count == 1, outer.scheme == "https", let host = outer.host?.lowercased(),
+                  host.range(of:#"^(app\.adjust\.com|[a-z0-9-]+\.(go\.link|adj\.st))$"#,options:.regularExpression) != nil,
+                  (outer.port ?? 443) == 443, let raw = nested[0].value,
+                  let link = URLComponents(string:raw) else { return nil }
+            inner = link
+        }
+        guard let scheme = inner.scheme, inner.host == "handoff", inner.port == nil,
+              inner.user == nil, inner.password == nil, ["","/"].contains(inner.path),
+              !["https","http","javascript","file","data","intent","content","about"].contains(scheme.lowercased()),
+              let items = inner.queryItems, items.filter({ $0.name == "appCode" }).count == 1,
+              items.first(where:{ $0.name == "appCode" })?.value == app else { return nil }
+        return scheme + "://handoff" + inner.path
     }
 
     static func ads(_ items: [URLQueryItem]) -> [String:String]? {
@@ -91,7 +137,7 @@ public final class MpAdjustRoutes: NSObject {
             for name in names.components(separatedBy:" ") {
                 let values = items.filter { $0.name == name }
                 guard values.count == 1, let value = values.first?.value?.trimmingCharacters(in:.whitespacesAndNewlines),
-                    !value.isEmpty, value.count <= 200, !value.contains("mp_handoff"),
+                    !value.isEmpty, value.count <= 200, MpAdjustAttribution.safe(value) != nil,
                     value.rangeOfCharacter(from:CharacterSet.controlCharacters.union(CharacterSet(charactersIn:"{}"))) == nil else { continue }
                 result[key] = value
                 break
